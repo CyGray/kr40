@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">KR40 maskable icon</title>
+  <desc id="desc">A jade KR40 mission mark on an opaque paper field.</desc>
+  <rect width="512" height="512" fill="#f5f4ee"/>
+  <circle cx="256" cy="256" r="145" fill="none" stroke="#226d68" stroke-width="16"/>
+  <path d="M256 111v290" stroke="#226d68" stroke-width="5" opacity=".3"/>
+  <path d="M111 256h290" stroke="#226d68" stroke-width="5" opacity=".3"/>
+  <text x="256" y="287" fill="#164e4b" font-family="Georgia, serif" font-size="116" font-weight="700" text-anchor="middle" letter-spacing="-8">40</text>
+  <circle cx="401" cy="111" r="18" fill="#a84e41"/>
+</svg>

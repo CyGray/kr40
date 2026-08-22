@@ -1,0 +1,115 @@
+import type { CollectionReference, DocumentReference, Firestore } from "firebase-admin/firestore";
+
+import { MISSION_TIMEZONE } from "../../domain/constants";
+
+const UID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const DOCUMENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+export function assertUserUid(uid: string): string {
+  if (!UID_PATTERN.test(uid)) throw new Error("Invalid KR40 user UID");
+  return uid;
+}
+
+export function assertDocumentId(id: string, field = "document ID"): string {
+  if (!DOCUMENT_ID_PATTERN.test(id) || id === "." || id === "..") {
+    throw new Error(`Invalid ${field}`);
+  }
+  return id;
+}
+
+export function assertDateKey(date: string): string {
+  if (!DATE_PATTERN.test(date)) throw new Error("Invalid date; expected YYYY-MM-DD");
+  const parsed = new Date(`${date}T00:00:00.000Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
+    throw new Error("Invalid date; expected YYYY-MM-DD");
+  }
+  return date;
+}
+
+export function todayDateKey(now = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: MISSION_TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+export function userPath(uid: string): string {
+  return `users/${assertUserUid(uid)}`;
+}
+
+export function summaryPath(uid: string): string {
+  return `${userPath(uid)}/state/summary`;
+}
+
+export function curriculumPath(uid: string, date: string): string {
+  return `${userPath(uid)}/curriculum/${assertDateKey(date)}`;
+}
+
+export function dailyLogPath(uid: string, date: string): string {
+  return `${userPath(uid)}/dailyLogs/${assertDateKey(date)}`;
+}
+
+export function sessionPath(uid: string, sessionId: string): string {
+  return `${userPath(uid)}/sessions/${assertDocumentId(sessionId, "session ID")}`;
+}
+
+export function evidencePath(uid: string, evidenceId: string): string {
+  return `${userPath(uid)}/evidence/${assertDocumentId(evidenceId, "evidence ID")}`;
+}
+
+export function itemProgressPath(uid: string, itemId: string): string {
+  return `${userPath(uid)}/itemProgress/${assertDocumentId(itemId, "item ID")}`;
+}
+
+export function languageItemPath(uid: string, itemId: string): string {
+  return `${userPath(uid)}/languageItems/${assertDocumentId(itemId, "item ID")}`;
+}
+
+export function idempotencyPath(uid: string, key: string): string {
+  return `${userPath(uid)}/idempotency/${assertDocumentId(key, "idempotency key")}`;
+}
+
+export function summaryRef(db: Firestore, uid: string): DocumentReference {
+  return db.doc(summaryPath(uid));
+}
+
+export function curriculumRef(db: Firestore, uid: string, date: string): DocumentReference {
+  return db.doc(curriculumPath(uid, date));
+}
+
+export function dailyLogRef(db: Firestore, uid: string, date: string): DocumentReference {
+  return db.doc(dailyLogPath(uid, date));
+}
+
+export function sessionRef(db: Firestore, uid: string, sessionId: string): DocumentReference {
+  return db.doc(sessionPath(uid, sessionId));
+}
+
+export function evidenceRef(db: Firestore, uid: string, evidenceId: string): DocumentReference {
+  return db.doc(evidencePath(uid, evidenceId));
+}
+
+export function itemProgressRef(db: Firestore, uid: string, itemId: string): DocumentReference {
+  return db.doc(itemProgressPath(uid, itemId));
+}
+
+export function languageItemRef(db: Firestore, uid: string, itemId: string): DocumentReference {
+  return db.doc(languageItemPath(uid, itemId));
+}
+
+export function idempotencyRef(db: Firestore, uid: string, key: string): DocumentReference {
+  return db.doc(idempotencyPath(uid, key));
+}
+
+export function userCollection<T = Record<string, unknown>>(
+  db: Firestore,
+  uid: string,
+  collectionName: "languageItems" | "evidence" | "itemProgress" | "sessions" | "dailyLogs" | "assessments" | "scenarios" | "curriculum",
+): CollectionReference<T> {
+  return db.collection(`${userPath(uid)}/${collectionName}`) as CollectionReference<T>;
+}

@@ -1,0 +1,22 @@
+# Dependencies and build output
+/node_modules
+/.next
+/out
+/coverage
+*.tsbuildinfo
+
+# Local tooling
+/.vercel
+/.firebase
+firebase-debug.log*
+firestore-debug.log*
+npm-debug.log*
+
+# Environment files (the template is committed)
+.env*
+!.env.example
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+*.swp
