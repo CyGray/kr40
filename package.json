@@ -1,6 +1,6 @@
 {
   "name": "kr40",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "private": true,
   "engines": {
     "node": "^22.13.0 || >=24.0.0"
@@ -12,7 +12,8 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test \"tests/**/*.test.ts\"",
-    "test:firebase": "tsx --conditions=react-server --test tests/firebase/repository.integration.ts"
+    "test:firebase": "firebase emulators:exec --only firestore --project demo-kr40 \"tsx --conditions=react-server --test --test-concurrency=1 \\\"tests/firebase/*.integration.ts\\\"\"",
+    "test:firebase:runner": "tsx --conditions=react-server --test --test-concurrency=1 \"tests/firebase/*.integration.ts\""
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.26.0",
@@ -26,12 +27,14 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "5.0.1",
     "@tailwindcss/postcss": "4.3.3",
     "@types/node": "^24.10.0",
     "@types/react": "^19.2.2",
     "@types/react-dom": "^19.2.2",
     "eslint": "9.39.1",
     "eslint-config-next": "16.3.2",
+    "firebase-tools": "15.28.1",
     "tailwindcss": "4.3.3",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3"

@@ -25,7 +25,13 @@ import {
   STRAND_MINIMUM_MINUTES,
   STRAND_TARGET_MINUTES,
 } from "../../domain/constants";
-import { daysRemainingAt, missionDayAt } from "../../domain/mission";
+import { daysRemainingAt, missionDayAt, toMissionDate } from "../../domain/mission";
+import {
+  deriveLearnerSummary,
+  deriveItemProgress,
+  projectSessionMinutes,
+  type LearnerProjectionInput,
+} from "../../domain";
 import { calculateConferenceReadiness } from "../../domain/readiness";
 import { scheduleInitialReview } from "../../domain/review";
 import {
@@ -39,6 +45,9 @@ import {
   type EvidenceResult as EvidenceResultType,
   type EvidenceType as EvidenceTypeValue,
   type ItemProgress,
+  type LearningItem,
+  type LearningSession,
+  type LearnerSummary,
   type SessionType as SessionTypeValue,
   type SkillKey,
   type SkillScores,
@@ -50,6 +59,13 @@ import {
   progressFromFirestore,
   progressToFirestore,
 } from "./progress";
+import { curriculumPlanFromFirestore, persistCurrentDailyPlan } from "./daily-plan";
+import {
+  assertRequestHash,
+  requestHash,
+  validateOccurredAt,
+  RetryIntegrityConflictError,
+} from "../../server/retry-integrity";
 
 export type FirestoreMap = Record<string, unknown>;
 
@@ -58,13 +74,21 @@ export type LearningSnapshot = {
   day: number;
   daysRemaining: number;
   readiness: number;
+  readinessKnown?: boolean;
+  readinessConfidence?: number;
   skills: SkillScores;
+  skillRecords?: LearnerSummary["skillRecords"];
   weakest: SkillKey[];
   dueItems: number;
+  dueItemIds?: string[];
+  evidenceCount?: number;
+  sessionCount?: number;
   recentProblems: string[];
   recentWins: string[];
   today: TodayPlan;
   nextBestAction: FirestoreMap;
+  momentum?: LearnerSummary["momentum"];
+  productiveCounts?: LearnerSummary["productiveCounts"];
   updatedAt?: string;
 };
 
@@ -92,7 +116,8 @@ export type LearningSessionInput = {
   sessionId?: string;
   type: SessionTypeValue;
   strand: StrandKey;
-  source: "chatgpt_mcp";
+  /** Audited write origins; MCP adapter still supplies chatgpt_mcp. */
+  source: "pwa" | "chatgpt_mcp" | "assessment";
   timestamp: string;
   durationSec: number;
   koreanRatio?: number;
@@ -116,7 +141,8 @@ export type EvidenceInput = {
   result?: EvidenceResultType;
   confidence?: number;
   latencyMs?: number;
-  source: "chatgpt_mcp";
+  /** Audited write origins; MCP adapter still supplies chatgpt_mcp. */
+  source: "pwa" | "chatgpt_mcp" | "assessment";
   timestamp: string;
   sessionId?: string;
   notes?: string;
@@ -194,9 +220,14 @@ function stringList(value: unknown, max = 20): string[] {
 
 function summarySkillScores(summary: FirestoreMap | null): { scores: SkillScores; hasScores: boolean } {
   const raw = summary && isRecord(summary.skills) ? summary.skills : {};
-  const hasScores = ALL_SKILLS.some((skill) => scoreValue(raw[skill]) !== undefined);
+  const records = summary && isRecord(summary.skillRecords) ? summary.skillRecords : {};
+  const hasRecords = ALL_SKILLS.some(
+    (skill) => isRecord(records[skill]) && records[skill].known === true,
+  );
+  const derivedSummary = summary?.version === 2;
+  const hasScores = hasRecords || (!derivedSummary && ALL_SKILLS.some((skill) => scoreValue(raw[skill]) !== undefined));
   const scores = Object.fromEntries(
-    ALL_SKILLS.map((skill) => [skill, scoreValue(raw[skill]) ?? 0]),
+    ALL_SKILLS.map((skill) => [skill, scoreValue(records[skill]) ?? scoreValue(raw[skill]) ?? 0]),
   ) as unknown as SkillScores;
   return { scores, hasScores };
 }
@@ -287,12 +318,14 @@ function list(value: string[], field: string): string[] {
   return value;
 }
 
-function assertMcpSource(source: string): asserts source is "chatgpt_mcp" {
-  if (source !== "chatgpt_mcp") throw new Error("Invalid source");
+function assertWriteSource(source: string): asserts source is "pwa" | "chatgpt_mcp" | "assessment" {
+  if (source !== "pwa" && source !== "chatgpt_mcp" && source !== "assessment") {
+    throw new Error("Invalid source");
+  }
 }
 
 function assertEvidenceValues(input: EvidenceInput): void {
-  assertMcpSource(input.source);
+  assertWriteSource(input.source);
   if (!Object.values(Skill).includes(input.skill)) throw new Error("Invalid skill");
   if (!Object.values(EvidenceType).includes(input.type)) throw new Error("Invalid evidence type");
   if (input.result !== undefined && !Object.values(EvidenceResult).includes(input.result)) {
@@ -320,6 +353,10 @@ function operationResult<T extends FirestoreMap>(data: FirestoreMap | undefined,
   return data.result as T;
 }
 
+function idempotencyConflict(message = "Idempotency key payload conflict"): never {
+  throw new RetryIntegrityConflictError(message);
+}
+
 function progressForFirestore(progress: ItemProgress): FirestoreMap {
   const result = progressToFirestore(progress) as FirestoreMap;
   for (const field of ["createdAt", "updatedAt", "dueAt", "lastEvidenceAt"] as const) {
@@ -328,6 +365,365 @@ function progressForFirestore(progress: ItemProgress): FirestoreMap {
   }
   return result;
 }
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function stringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [];
+}
+
+function evidenceFromFirestore(data: FirestoreMap): Evidence | null {
+  const id = stringValue(data.evidenceId);
+  const type = data.type;
+  const source = data.source;
+  const createdAt = stringValue(data.timestamp) ?? stringValue(data.createdAt);
+  if (
+    !id ||
+    typeof type !== "string" ||
+    !Object.values(EvidenceType).includes(type as EvidenceTypeValue) ||
+    typeof source !== "string" ||
+    !createdAt
+  ) {
+    return null;
+  }
+  const evidence: Evidence = {
+    id,
+    type: type as EvidenceTypeValue,
+    source: source as Evidence["source"],
+    createdAt,
+    ...(stringValue(data.itemId) ? { itemId: stringValue(data.itemId) } : {}),
+    ...(stringValue(data.skill) ? { skill: data.skill as SkillKey } : {}),
+    ...(stringValue(data.result) ? { result: data.result as EvidenceResultType } : {}),
+    ...(typeof data.confidence === "number" ? { confidence: data.confidence } : {}),
+    ...(typeof data.latencyMs === "number" ? { latencyMs: data.latencyMs } : {}),
+    ...(stringValue(data.sessionId) ? { sessionId: stringValue(data.sessionId) } : {}),
+    ...(stringValue(data.notes) ? { notes: stringValue(data.notes) } : {}),
+    ...(stringValue(data.idempotencyKey) ? { idempotencyKey: stringValue(data.idempotencyKey) } : {}),
+  };
+  return evidence;
+}
+
+function sessionFromFirestore(data: FirestoreMap): LearningSession | null {
+  const id = stringValue(data.sessionId);
+  const type = data.type;
+  const source = data.source;
+  const startedAt = stringValue(data.timestamp) ?? stringValue(data.createdAt);
+  const strand = stringValue(data.strand);
+  const durationSec = typeof data.durationSec === "number" ? data.durationSec : 0;
+  if (!id || typeof type !== "string" || typeof source !== "string" || !startedAt || durationSec <= 0) {
+    return null;
+  }
+  const metrics = {
+    durationSec,
+    ...(typeof data.koreanRatio === "number" ? { koreanRatio: data.koreanRatio } : {}),
+    ...(typeof data.englishEscapes === "number" ? { englishEscapes: data.englishEscapes } : {}),
+    ...(typeof data.repairAttempts === "number" ? { repairAttempts: data.repairAttempts } : {}),
+    ...(typeof data.successfulRepairs === "number" ? { successfulRepairs: data.successfulRepairs } : {}),
+    ...(typeof data.newItemsEncountered === "number" ? { newItemsEncountered: data.newItemsEncountered } : {}),
+    ...(typeof data.productiveItemsObserved === "number" ? { productiveItemsObserved: data.productiveItemsObserved } : {}),
+    ...(typeof data.responseLatencyMs === "number" ? { responseLatencyMs: data.responseLatencyMs } : {}),
+    ...(typeof data.comprehensionSuccesses === "number" ? { comprehensionSuccesses: data.comprehensionSuccesses } : {}),
+    ...(typeof data.comprehensionAttempts === "number" ? { comprehensionAttempts: data.comprehensionAttempts } : {}),
+    ...(Array.isArray(data.weakGrammar) ? { weakGrammar: stringArray(data.weakGrammar) } : {}),
+    ...(Array.isArray(data.strengths) ? { strengths: stringArray(data.strengths) } : {}),
+  };
+  return {
+    id,
+    type: type as LearningSession["type"],
+    source: source as LearningSession["source"],
+    startedAt,
+    metrics,
+    ...(strand ? { strand: strand as StrandKey } : {}),
+    ...(stringValue(data.scenario) ? { scenarioId: stringValue(data.scenario) } : {}),
+    ...(stringValue(data.notes) ? { notes: stringValue(data.notes) } : {}),
+  };
+}
+
+function dailyLogFromFirestore(data: FirestoreMap): {
+  date: string;
+  missionDay: number;
+  minutesByStrand: StrandMinutes;
+  sessionIds: string[];
+} | null {
+  const date = stringValue(data.date);
+  if (!date) return null;
+  const nested = isRecord(data.minutesByStrand) ? data.minutesByStrand : {};
+  const minutesByStrand = Object.fromEntries(
+    FOUR_STRANDS.map((strand) => [strand, boundedInteger(nested[strand], 0, 1_440)]),
+  ) as unknown as StrandMinutes;
+  return {
+    date,
+    missionDay: boundedInteger(data.missionDay, 0, 40),
+    minutesByStrand,
+    sessionIds: stringArray(data.sessionIds),
+  };
+}
+
+function latestTimestamp(values: readonly (Evidence | LearningSession)[]): string | undefined {
+  return values
+    .map((value) => "createdAt" in value ? value.createdAt : value.endedAt ?? value.startedAt)
+    .filter((value): value is string => typeof value === "string" && !Number.isNaN(Date.parse(value)))
+    .sort()
+    .at(-1);
+}
+
+async function readProjectionInput(
+  firestore: Firestore,
+  uid: string,
+  asOf?: string,
+): Promise<LearnerProjectionInput & { progress: ItemProgress[]; evidence: Evidence[]; sessions: LearningSession[]; items: LearningItem[] }> {
+  const [evidenceSnapshots, sessionSnapshots, itemSnapshots, progressSnapshots, logSnapshots] = await Promise.all([
+    userCollection(firestore, uid, "evidence").get(),
+    userCollection(firestore, uid, "sessions").get(),
+    userCollection(firestore, uid, "languageItems").get(),
+    userCollection(firestore, uid, "itemProgress").get(),
+    userCollection(firestore, uid, "dailyLogs").get(),
+  ]);
+  const evidence = evidenceSnapshots.docs
+    .map((snapshot) => evidenceFromFirestore(serializeFirestoreValue(snapshot.data()) as FirestoreMap))
+    .filter((value): value is Evidence => value !== null)
+    .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
+  const sessions = sessionSnapshots.docs
+    .map((snapshot) => sessionFromFirestore(serializeFirestoreValue(snapshot.data()) as FirestoreMap))
+    .filter((value): value is LearningSession => value !== null)
+    .sort((left, right) => left.startedAt.localeCompare(right.startedAt) || left.id.localeCompare(right.id));
+  const items = itemSnapshots.docs.map((snapshot) => {
+    const data = serializeFirestoreValue(snapshot.data()) as FirestoreMap;
+    return learningItemFromFirestore(data, snapshot.id);
+  });
+  const storedProgress = progressSnapshots.docs.map((snapshot) =>
+    progressFromFirestore(
+      serializeFirestoreValue(snapshot.data()) as FirestoreMap,
+      snapshot.id,
+    ) as ItemProgress,
+  );
+  const dailyLogs = logSnapshots.docs
+    .map((snapshot) => dailyLogFromFirestore(serializeFirestoreValue(snapshot.data()) as FirestoreMap))
+    .filter((value): value is NonNullable<ReturnType<typeof dailyLogFromFirestore>> => value !== null)
+    .map((log) => ({
+      date: log.date,
+      missionDay: log.missionDay,
+      minutesByStrand: log.minutesByStrand,
+      sessionIds: log.sessionIds,
+    }));
+  const durableAsOf = asOf ?? latestTimestamp([...evidence, ...sessions]) ?? new Date().toISOString();
+
+  return {
+    sessions,
+    evidence,
+    items,
+    itemProgress: storedProgress,
+    dailyLogs,
+    asOf: timestampString(durableAsOf),
+    progress: storedProgress,
+  };
+}
+
+function progressFromDurableEvidence(
+  input: Pick<LearnerProjectionInput, "evidence" | "items">,
+): ItemProgress[] {
+  const itemMap = new Map((input.items ?? []).map((item) => [item.id, item]));
+  const itemIds = [...new Set(
+    input.evidence
+      .map((event) => event.itemId)
+      .filter((itemId): itemId is string => typeof itemId === "string"),
+  )].sort();
+  return itemIds.map((itemId) => {
+    const events = input.evidence.filter((event) => event.itemId === itemId);
+    const progress = deriveItemProgress(itemId, events);
+    const lastEvidence = events
+      .slice()
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id))
+      .at(-1);
+    const item = itemMap.get(itemId) ?? learningItemFromFirestore(undefined, itemId);
+    if (lastEvidence) {
+      const review = scheduleInitialReview({
+        item,
+        progress,
+        asOf: lastEvidence.createdAt,
+        lastEvidence,
+      });
+      progress.dueAt = review.dueAt;
+    }
+    return progress;
+  });
+}
+
+function dailyLogsFromDurableActivity(
+  input: Pick<LearnerProjectionInput, "sessions" | "evidence">,
+): Array<{
+  date: string;
+  missionDay: number;
+  minutesByStrand: StrandMinutes;
+  sessionIds: string[];
+  evidenceCount: number;
+  completed: boolean;
+}> {
+  const sessionByDate = new Map<string, LearningSession[]>();
+  for (const session of input.sessions) {
+    const date = toMissionDate(session.startedAt);
+    const list = sessionByDate.get(date) ?? [];
+    list.push(session);
+    sessionByDate.set(date, list);
+  }
+  const evidenceCountByDate = new Map<string, number>();
+  for (const event of input.evidence) {
+    const date = toMissionDate(event.createdAt);
+    evidenceCountByDate.set(date, (evidenceCountByDate.get(date) ?? 0) + 1);
+  }
+  const dates = new Set([...sessionByDate.keys(), ...evidenceCountByDate.keys()]);
+  return [...dates].sort().map((date) => {
+    const minutesByStrand: StrandMinutes = { input: 0, study: 0, output: 0, fluency: 0 };
+    const sessionIds = new Set<string>();
+    for (const session of sessionByDate.get(date) ?? []) {
+      const strand = session.strand ?? FourStrand.OUTPUT;
+      minutesByStrand[strand] += projectSessionMinutes(session.metrics?.durationSec ?? 0);
+      sessionIds.add(session.id);
+    }
+    const completed = FOUR_STRANDS.every(
+      (strand) => minutesByStrand[strand] >= STRAND_TARGET_MINUTES[strand],
+    );
+    return {
+      date,
+      missionDay: missionDayAt(`${date}T12:00:00+08:00`),
+      minutesByStrand,
+      sessionIds: [...sessionIds].sort(),
+      evidenceCount: evidenceCountByDate.get(date) ?? 0,
+      completed,
+    };
+  });
+}
+
+async function persistDerivedProgress(
+  firestore: Firestore,
+  uid: string,
+  input: LearnerProjectionInput & { progress: ItemProgress[] },
+  derivedProgress: readonly ItemProgress[],
+): Promise<void> {
+  const existingIds = new Set(input.progress.map((progress) => progress.itemId));
+  const nextIds = new Set(derivedProgress.map((progress) => progress.itemId));
+  const writes: Array<
+    | { kind: "set"; progress: ItemProgress }
+    | { kind: "delete"; itemId: string }
+  > = [];
+  for (const progress of derivedProgress) {
+    writes.push({ kind: "set", progress });
+  }
+  for (const itemId of existingIds) {
+    if (!nextIds.has(itemId)) writes.push({ kind: "delete", itemId });
+  }
+  // Firestore caps a batch at 500 writes. Keep margin for future metadata.
+  for (let offset = 0; offset < writes.length || offset === 0; offset += 450) {
+    const currentBatch = firestore.batch();
+    for (const write of writes.slice(offset, offset + 450)) {
+      if (write.kind === "set") {
+        currentBatch.set(
+          itemProgressRef(firestore, uid, write.progress.itemId),
+          progressForFirestore(write.progress),
+        );
+      } else {
+        currentBatch.delete(itemProgressRef(firestore, uid, write.itemId));
+      }
+    }
+    await currentBatch.commit();
+    if (writes.length === 0) break;
+  }
+}
+
+async function persistDerivedDailyLogs(
+  firestore: Firestore,
+  uid: string,
+  existingLogs: readonly { date: string }[],
+  logs: readonly ReturnType<typeof dailyLogsFromDurableActivity>[number][],
+  asOf: string,
+): Promise<void> {
+  const durableDates = new Set(logs.map((log) => log.date));
+  const writes: Array<
+    | { kind: "set"; log: ReturnType<typeof dailyLogsFromDurableActivity>[number] }
+    | { kind: "delete"; date: string }
+  > = logs.map((log) => ({ kind: "set", log }));
+  for (const existing of existingLogs) {
+    if (!durableDates.has(existing.date)) writes.push({ kind: "delete", date: existing.date });
+  }
+
+  // Firestore caps a batch at 500 writes. Keep margin for metadata additions.
+  for (let offset = 0; offset < writes.length; offset += 450) {
+    const batch = firestore.batch();
+    for (const write of writes.slice(offset, offset + 450)) {
+      if (write.kind === "set") {
+        batch.set(dailyLogRef(firestore, uid, write.log.date), {
+          ...write.log,
+          updatedAt: Timestamp.fromDate(new Date(asOf)),
+        }, { merge: true });
+      } else {
+        batch.delete(dailyLogRef(firestore, uid, write.date));
+      }
+    }
+    await batch.commit();
+  }
+}
+
+/**
+ * Rebuild compact learner state from durable evidence and sessions.
+ *
+ * Summary and item progress are caches. Re-running with unchanged durable
+ * inputs produces equivalent values and never increments counters.
+ */
+export async function rebuildLearnerSummary(
+  uid: string,
+  db?: Firestore,
+  asOf?: string,
+): Promise<LearnerSummary> {
+  assertUserUid(uid);
+  const firestore = db ?? getFirebaseAdminDb();
+  const input = await readProjectionInput(firestore, uid, asOf);
+  const derivedProgress = progressFromDurableEvidence(input);
+  const derivedDailyLogs = dailyLogsFromDurableActivity(input);
+  const summary = deriveLearnerSummary({
+    ...input,
+    itemProgress: derivedProgress,
+    dailyLogs: derivedDailyLogs,
+  });
+  const currentDate = toMissionDate(input.asOf);
+  const currentPlanSnapshot = await curriculumRef(firestore, uid, currentDate).get();
+  const currentPlan = curriculumPlanFromFirestore(
+    serializeSnapshotData(currentPlanSnapshot) ?? undefined,
+    currentDate,
+    missionDayAt(input.asOf),
+  );
+  await persistDerivedProgress(firestore, uid, input, derivedProgress);
+  await persistDerivedDailyLogs(firestore, uid, input.dailyLogs ?? [], derivedDailyLogs, input.asOf);
+  await summaryRef(firestore, uid).set(summary);
+  await persistCurrentDailyPlan(uid, firestore, {
+    date: currentDate,
+    asOf: input.asOf,
+    basePlan: currentPlan,
+    missionDay: missionDayAt(input.asOf),
+    skillRecords: summary.skillRecords,
+    itemProgress: derivedProgress,
+    items: input.items,
+    dueItemIds: summary.dueItemIds,
+    today: derivedDailyLogs.find((log) => log.date === currentDate)?.minutesByStrand,
+    recentSessions: input.sessions,
+    recentEvidence: input.evidence,
+  });
+  return summary;
+}
+
+/** Explicit repair entry point for deleted/stale derived state. */
+export async function rebuildDerivedState(
+  uid: string,
+  db?: Firestore,
+  asOf?: string,
+): Promise<LearnerSummary> {
+  return rebuildLearnerSummary(uid, db, asOf);
+}
+
+export const rebuildSummary = rebuildLearnerSummary;
 
 export async function getLearningSnapshot(uid: string, date = todayDateKey(), db?: Firestore): Promise<LearningSnapshot> {
   assertUserUid(uid);
@@ -343,10 +739,18 @@ export async function getLearningSnapshot(uid: string, date = todayDateKey(), db
   const logData = serializeSnapshotData(log);
   const today = normalizeTodayPlan(date, planData, logData);
   const { scores, hasScores } = summarySkillScores(summaryData);
-  const readiness = calculateConferenceReadiness(scores);
-  const weakest = hasScores
-    ? [...ALL_SKILLS].sort((left, right) => scores[left] - scores[right]).slice(0, 3)
-    : [];
+  const storedReadiness = scoreValue(summaryData?.readiness);
+  const readiness = summaryData?.version === 2 && storedReadiness !== undefined
+    ? storedReadiness
+    : calculateConferenceReadiness(scores);
+  const storedWeakest = stringList(summaryData?.weakest, 3).filter(
+    (skill): skill is SkillKey => (ALL_SKILLS as readonly string[]).includes(skill),
+  );
+  const weakest = storedWeakest.length > 0
+    ? storedWeakest
+    : hasScores
+      ? [...ALL_SKILLS].sort((left, right) => scores[left] - scores[right]).slice(0, 3)
+      : [];
   const storedNextAction = summaryData?.nextBestAction;
   const planNextAction = planData?.nextBestAction;
   const nextBestAction = isRecord(storedNextAction)
@@ -355,19 +759,40 @@ export async function getLearningSnapshot(uid: string, date = todayDateKey(), db
       ? planNextAction
       : today.strands.find(({ strand }) => strand === FourStrand.OUTPUT)!.activity;
   const updatedAt = typeof summaryData?.updatedAt === "string" ? summaryData.updatedAt : undefined;
+  const readinessKnown = summaryData?.readinessKnown === true || (!summaryData?.version && hasScores);
+  const readinessConfidence = finiteNumber(summaryData?.readinessConfidence);
 
   return {
     date,
     day: missionDayAt(missionInstantForDate(date)),
     daysRemaining: daysRemainingAt(missionInstantForDate(date)),
     readiness,
+    readinessKnown,
+    ...(readinessConfidence !== undefined ? { readinessConfidence } : {}),
     skills: scores,
+    ...(isRecord(summaryData?.skillRecords) ? { skillRecords: summaryData.skillRecords as LearnerSummary["skillRecords"] } : {}),
     weakest,
     dueItems: boundedInteger(summaryData?.dueItems, 0, 1_000_000),
+    dueItemIds: stringList(summaryData?.dueItemIds, 1000),
+    ...(finiteNumber(summaryData?.evidenceCount) !== undefined
+      ? { evidenceCount: boundedInteger(summaryData?.evidenceCount, 0, 1_000_000) }
+      : {}),
+    ...(finiteNumber(summaryData?.sessionCount) !== undefined
+      ? { sessionCount: boundedInteger(summaryData?.sessionCount, 0, 1_000_000) }
+      : {}),
     recentProblems: stringList(summaryData?.recentProblems),
     recentWins: stringList(summaryData?.recentWins),
     today,
     nextBestAction,
+    ...(isRecord(summaryData?.momentum)
+      ? { momentum: summaryData.momentum as unknown as LearnerSummary["momentum"] }
+      : {}),
+    ...(isRecord(summaryData?.productiveCounts)
+      ? { productiveCounts: summaryData.productiveCounts as unknown as LearnerSummary["productiveCounts"] }
+      : {}),
+    ...(Array.isArray(summaryData?.readinessBreakdown)
+      ? { readinessBreakdown: summaryData.readinessBreakdown as LearnerSummary["readinessBreakdown"] }
+      : {}),
     ...(updatedAt ? { updatedAt } : {}),
   };
 }
@@ -389,13 +814,13 @@ export async function recordLearningSession(
   db?: Firestore,
 ): Promise<RecordSessionResult> {
   assertUserUid(uid);
-  assertMcpSource(input.source);
+  assertWriteSource(input.source);
   if (!Object.values(SessionType).includes(input.type)) throw new Error("Invalid session type");
   if (!Object.values(FourStrand).includes(input.strand)) throw new Error("Invalid strand");
   const firestore = db ?? getFirebaseAdminDb();
   const key = idempotencyKey(input.idempotencyKey);
   const requestedSessionId = sessionId(input.sessionId);
-  const timestamp = timestampString(input.timestamp);
+  const timestamp = validateOccurredAt(input.timestamp);
   const durationSec = nonNegativeInteger(input.durationSec, "durationSec", 86_400);
   if (durationSec < 1) throw new Error("Invalid durationSec");
   const koreanRatio = input.koreanRatio === undefined ? undefined : ratio(input.koreanRatio, "koreanRatio");
@@ -427,23 +852,72 @@ export async function recordLearningSession(
     if (value !== undefined && value.length > (field === "notes" ? 2_000 : 200)) throw new Error(`Invalid ${field}`);
   }
   const timestampValue = parseTimestamp(timestamp);
+  const logDate = toMissionDate(timestamp);
+  const projectedMinutes = projectSessionMinutes(durationSec);
+  const payloadHash = requestHash({
+    operation: "record_learning_session",
+    sessionId: requestedSessionId,
+    type: input.type,
+    strand: input.strand,
+    source: input.source,
+    timestamp,
+    durationSec,
+    koreanRatio,
+    englishEscapes,
+    repairAttempts,
+    successfulRepairs,
+    newItemsEncountered,
+    productiveItemsObserved,
+    weakGrammar,
+    strengths,
+    topic: input.topic,
+    scenario: input.scenario,
+    notes: input.notes,
+  });
   const idemRef = idempotencyRef(firestore, uid, key);
+  const targetDailyRef = dailyLogRef(firestore, uid, logDate);
 
-  return firestore.runTransaction(async (transaction) => {
+  const result = await firestore.runTransaction(async (transaction) => {
     const idemSnapshot = await transaction.get(idemRef);
     if (idemSnapshot.exists) {
-      const result = operationResult<RecordSessionResult>(idemSnapshot.data() as FirestoreMap, "record_learning_session");
-      if (!result) throw new Error("Idempotency key already used for another operation");
+      const data = idemSnapshot.data() as FirestoreMap | undefined;
+      if (data?.operation !== "record_learning_session") idempotencyConflict();
+      assertRequestHash(data?.requestHash, payloadHash);
+      const result = operationResult<RecordSessionResult>(data, "record_learning_session");
+      if (!result) idempotencyConflict("Idempotency record is incomplete");
       return { ...result, duplicate: true };
     }
 
     const resolvedSessionId = requestedSessionId ?? randomUUID();
     const targetRef = sessionRef(firestore, uid, resolvedSessionId);
     const existingSession = await transaction.get(targetRef);
+    const existingDailyLog = await transaction.get(targetDailyRef);
     if (existingSession.exists) {
       const existing = existingSession.data() as FirestoreMap | undefined;
-      if (existing?.idempotencyKey !== key) throw new Error("Session ID already exists");
+      if (existing?.idempotencyKey !== key) idempotencyConflict("Session ID already exists");
     }
+
+    const existingDailyData = existingDailyLog.exists
+      ? (existingDailyLog.data() as FirestoreMap | undefined)
+      : undefined;
+    const existingMinutes = isRecord(existingDailyData?.minutesByStrand)
+      ? existingDailyData.minutesByStrand
+      : {};
+    const existingSessionIds = stringArray(existingDailyData?.sessionIds);
+    const alreadyProjected = existingSessionIds.includes(resolvedSessionId);
+    const minutesByStrand = Object.fromEntries(
+      FOUR_STRANDS.map((strand) => [
+        strand,
+        boundedInteger(existingMinutes[strand], 0, 1_000_000) +
+          (alreadyProjected || strand !== input.strand ? 0 : projectedMinutes),
+      ]),
+    ) as unknown as StrandMinutes;
+    const nextSessionIds = alreadyProjected
+      ? existingSessionIds
+      : [...existingSessionIds, resolvedSessionId].sort();
+    const allComplete = FOUR_STRANDS.every(
+      (strand) => minutesByStrand[strand] >= STRAND_TARGET_MINUTES[strand],
+    );
 
     const recordedAt = new Date().toISOString();
     const sessionData: FirestoreMap = {
@@ -473,14 +947,26 @@ export async function recordLearningSession(
     if (input.notes !== undefined) sessionData.notes = input.notes;
 
     transaction.set(targetRef, sessionData);
+    transaction.set(targetDailyRef, {
+      date: logDate,
+      missionDay: missionDayAt(timestamp),
+      minutesByStrand,
+      sessionIds: nextSessionIds,
+      completed: allComplete,
+      updatedAt: Timestamp.fromDate(new Date(recordedAt)),
+    }, { merge: true });
     transaction.set(idemRef, {
       operation: "record_learning_session",
       idempotencyKey: key,
+      requestHash: payloadHash,
+      status: "completed",
       result: { sessionId: resolvedSessionId, recordedAt },
       createdAt: Timestamp.fromDate(new Date(recordedAt)),
     });
     return { duplicate: false, sessionId: resolvedSessionId, recordedAt };
   });
+  await rebuildLearnerSummary(uid, firestore);
+  return result;
 }
 
 export async function recordEvidence(
@@ -494,29 +980,48 @@ export async function recordEvidence(
   const key = idempotencyKey(input.idempotencyKey);
   const resolvedItemId = itemId(input.itemId);
   const resolvedSessionId = sessionId(input.sessionId);
-  const timestamp = timestampString(input.timestamp);
+  const timestamp = validateOccurredAt(input.timestamp);
   const timestampValue = parseTimestamp(timestamp);
   const result = evidenceResultForType(input.type);
   if (input.confidence !== undefined) ratio(input.confidence, "confidence");
   if (input.latencyMs !== undefined) nonNegativeInteger(input.latencyMs, "latencyMs", 600_000);
   if (input.notes !== undefined && input.notes.length > 2_000) throw new Error("Invalid notes");
+  const payloadHash = requestHash({
+    operation: "record_evidence",
+    itemId: resolvedItemId,
+    skill: input.skill,
+    type: input.type,
+    result,
+    confidence: input.confidence,
+    latencyMs: input.latencyMs,
+    source: input.source,
+    timestamp,
+    sessionId: resolvedSessionId,
+    notes: input.notes,
+  });
 
   const dbEvidenceId = randomUUID();
   const idemRef = idempotencyRef(firestore, uid, key);
   const progressRef = resolvedItemId ? itemProgressRef(firestore, uid, resolvedItemId) : null;
   const languageItemDocumentRef = resolvedItemId ? languageItemRef(firestore, uid, resolvedItemId) : null;
   const evidenceDocumentRef = evidenceRef(firestore, uid, dbEvidenceId);
+  const evidenceDate = toMissionDate(timestamp);
+  const evidenceDailyRef = dailyLogRef(firestore, uid, evidenceDate);
 
-  return firestore.runTransaction(async (transaction) => {
+  const recordResult = await firestore.runTransaction(async (transaction) => {
     const idemSnapshot = await transaction.get(idemRef);
     if (idemSnapshot.exists) {
-      const result = operationResult<RecordEvidenceResult>(idemSnapshot.data() as FirestoreMap, "record_evidence");
-      if (!result) throw new Error("Idempotency key already used for another operation");
+      const data = idemSnapshot.data() as FirestoreMap | undefined;
+      if (data?.operation !== "record_evidence") idempotencyConflict();
+      assertRequestHash(data?.requestHash, payloadHash);
+      const result = operationResult<RecordEvidenceResult>(data, "record_evidence");
+      if (!result) idempotencyConflict("Idempotency record is incomplete");
       return { ...result, duplicate: true };
     }
 
     const existingProgress = progressRef ? await transaction.get(progressRef) : null;
     const languageItemSnapshot = languageItemDocumentRef ? await transaction.get(languageItemDocumentRef) : null;
+    const existingEvidenceDaily = await transaction.get(evidenceDailyRef);
     if (resolvedItemId && !languageItemSnapshot?.exists) {
       throw new Error("Invalid itemId: learning item not found");
     }
@@ -567,13 +1072,26 @@ export async function recordEvidence(
         languageItemSnapshot?.exists ? (languageItemSnapshot.data() as FirestoreMap | undefined) : undefined,
         resolvedItemId,
       );
-      const review = scheduleInitialReview({ item, progress: next, asOf: recordedAt, lastEvidence: evidence });
+      const review = scheduleInitialReview({ item, progress: next, asOf: timestamp, lastEvidence: evidence });
       next.dueAt = review.dueAt;
       transaction.set(progressRef, progressForFirestore(next), { merge: true });
       itemProgressUpdated = true;
     }
 
     transaction.set(evidenceDocumentRef, evidenceData);
+    const existingDailyData = existingEvidenceDaily.exists
+      ? (existingEvidenceDaily.data() as FirestoreMap | undefined)
+      : undefined;
+    transaction.set(evidenceDailyRef, {
+      date: evidenceDate,
+      missionDay: missionDayAt(timestamp),
+      minutesByStrand: isRecord(existingDailyData?.minutesByStrand)
+        ? existingDailyData.minutesByStrand
+        : { input: 0, study: 0, output: 0, fluency: 0 },
+      sessionIds: stringArray(existingDailyData?.sessionIds),
+      evidenceCount: boundedInteger(existingDailyData?.evidenceCount, 0, 1_000_000) + 1,
+      updatedAt: Timestamp.fromDate(new Date(recordedAt)),
+    }, { merge: true });
     const idempotencyResult: FirestoreMap = {
       evidenceId: dbEvidenceId,
       itemId: resolvedItemId,
@@ -584,6 +1102,8 @@ export async function recordEvidence(
     transaction.set(idemRef, {
       operation: "record_evidence",
       idempotencyKey: key,
+      requestHash: payloadHash,
+      status: "completed",
       result: idempotencyResult,
       createdAt: Timestamp.fromDate(new Date(recordedAt)),
     });
@@ -595,6 +1115,8 @@ export async function recordEvidence(
       recordedAt,
     };
   });
+  await rebuildLearnerSummary(uid, firestore);
+  return recordResult;
 }
 
 export async function getRecentSessions(uid: string, max = 10, db?: Firestore): Promise<FirestoreMap[]> {

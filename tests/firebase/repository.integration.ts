@@ -8,11 +8,13 @@ import { calculateConferenceReadiness } from "../../src/domain/readiness";
 import {
   getLearningSnapshot,
   getTodayPlan,
+  rebuildDerivedState,
   recordEvidence,
   recordLearningSession,
   type EvidenceInput,
   type LearningSessionInput,
 } from "../../src/lib/firebase/repository";
+import { exportLearnerData } from "../../src/lib/firebase/export";
 
 test("Firestore repository reads one cockpit and makes writes idempotent", async (context) => {
   assert.ok(process.env.FIRESTORE_EMULATOR_HOST, "Run this test through the Firestore emulator");
@@ -103,6 +105,14 @@ test("Firestore repository reads one cockpit and makes writes idempotent", async
   assert.equal(storedSession.data()?.type, "conversation");
   assert.equal(storedSession.data()?.strand, "output");
 
+  const dailyLogAfterSession = await db.doc(`${userPath}/dailyLogs/${date}`).get();
+  assert.equal(dailyLogAfterSession.data()?.minutesByStrand.output, 10);
+  assert.ok((dailyLogAfterSession.data()?.sessionIds as string[]).includes(firstSession.sessionId));
+  const snapshotAfterSession = await getLearningSnapshot(uid, date, db);
+  assert.equal(snapshotAfterSession.today.minutes.output, 10);
+  assert.equal(snapshotAfterSession.momentum?.learningMinutes, 10);
+  assert.equal(snapshotAfterSession.readinessKnown, true);
+
   const evidenceInput = {
     idempotencyKey: "evidence-integration-001",
     itemId: "research-interest",
@@ -126,4 +136,65 @@ test("Firestore repository reads one cockpit and makes writes idempotent", async
   const progress = await db.doc(`${userPath}/itemProgress/research-interest`).get();
   assert.equal(progress.data()?.stage, "productive");
   assert.equal(progress.data()?.spontaneousProductionCount, 1);
+
+  const dailyLogAfterEvidence = await db.doc(`${userPath}/dailyLogs/${date}`).get();
+  assert.equal(dailyLogAfterEvidence.data()?.evidenceCount, 1);
+  assert.equal(dailyLogAfterEvidence.data()?.minutesByStrand.output, 10);
+  const snapshotAfterEvidence = await getLearningSnapshot(uid, date, db);
+  assert.equal(snapshotAfterEvidence.readinessKnown, true);
+  assert.equal(snapshotAfterEvidence.skillRecords?.speaking.known, true);
+  assert.equal(snapshotAfterEvidence.productiveCounts?.productive, 1);
+  assert.ok(snapshotAfterEvidence.recentWins.some((win) => win.includes("spontaneous production")));
+
+  await db.doc(`${userPath}/state/summary`).delete();
+  await db.doc(`${userPath}/dailyLogs/${date}`).set({
+    minutesByStrand: { input: 999, study: 999, output: 999, fluency: 999 },
+    sessionIds: ["stale-session"],
+    evidenceCount: 999,
+  }, { merge: true });
+  await db.doc(`${userPath}/dailyLogs/2026-08-21`).set({
+    date: "2026-08-21",
+    missionDay: 0,
+    minutesByStrand: { input: 77, study: 0, output: 0, fluency: 0 },
+    sessionIds: ["stale-session"],
+    evidenceCount: 77,
+  });
+  const rebuilt = await rebuildDerivedState(uid, db);
+  assert.equal(rebuilt.evidenceCount, 1);
+  assert.equal(rebuilt.sessionCount, 1);
+  const snapshotAfterRebuild = await getLearningSnapshot(uid, date, db);
+  assert.equal(snapshotAfterRebuild.today.minutes.output, 10);
+  assert.equal(snapshotAfterRebuild.skillRecords?.speaking.known, true);
+  assert.equal(snapshotAfterRebuild.productiveCounts?.productive, 1);
+  const rebuiltDailyLog = await db.doc(`${userPath}/dailyLogs/${date}`).get();
+  assert.deepEqual(rebuiltDailyLog.data()?.minutesByStrand, { input: 0, study: 0, output: 10, fluency: 0 });
+  assert.deepEqual(rebuiltDailyLog.data()?.sessionIds, [firstSession.sessionId]);
+  assert.equal(rebuiltDailyLog.data()?.evidenceCount, 1);
+  assert.equal((await db.doc(`${userPath}/dailyLogs/2026-08-21`).get()).exists, false);
+
+  await rebuildDerivedState(uid, db);
+  const repeatedDailyLog = await db.doc(`${userPath}/dailyLogs/${date}`).get();
+  assert.deepEqual(repeatedDailyLog.data()?.minutesByStrand, rebuiltDailyLog.data()?.minutesByStrand);
+  assert.deepEqual(repeatedDailyLog.data()?.sessionIds, rebuiltDailyLog.data()?.sessionIds);
+  assert.equal(repeatedDailyLog.data()?.evidenceCount, rebuiltDailyLog.data()?.evidenceCount);
+
+  const adaptivePlan = await db.doc(`${userPath}/curriculum/${date}`).get();
+  assert.equal(adaptivePlan.data()?.adaptive, true);
+  assert.equal((adaptivePlan.data()?.activities as unknown[]).length, 4);
+  assert.deepEqual(
+    (adaptivePlan.data()?.activities as Array<{ targetMinutes: number }>).map((activity) => activity.targetMinutes),
+    [40, 40, 40, 40],
+  );
+
+  const exported = await exportLearnerData(uid, db, { exportedAt: "2026-09-30T00:00:00.000Z" });
+  assert.equal(exported.schema, "kr40.learner-data");
+  assert.equal(exported.version, 1);
+  assert.equal(exported.items.length, 1);
+  assert.equal(exported.evidence.length, 1);
+  assert.equal(exported.progress.length, 1);
+  assert.equal(exported.sessions.length, 1);
+  assert.equal(exported.dailyLogs.length, 1);
+  assert.ok(exported.summary);
+  assert.equal(Object.hasOwn(exported, "idempotency"), false);
+  assert.equal(Object.hasOwn(exported, "bootstrap"), false);
 });

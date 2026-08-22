@@ -5,6 +5,7 @@ import {
 } from "@/src/domain/constants";
 import { daysRemainingAt, missionDayAt } from "@/src/domain/mission";
 import {
+  AssessmentType,
   FourStrand,
   Skill,
   type LearningSnapshot,
@@ -43,14 +44,24 @@ export interface WeakArea {
 export interface SkillProgress {
   label: string;
   value: number;
+  /** A score can be zero while still being unknown; keep that distinction visible. */
+  known?: boolean;
+  confidence?: number;
   note: string;
 }
 
 export interface BossBattle {
   day: number;
+  type?: (typeof AssessmentType)[keyof typeof AssessmentType];
   title: string;
   description: string;
   daysAway: number;
+}
+
+export interface PlanActivityView {
+  title: string;
+  reason?: string;
+  explanation?: string;
 }
 
 export interface Kr40Snapshot {
@@ -59,10 +70,14 @@ export interface Kr40Snapshot {
   day: number;
   totalDays: number;
   daysRemaining: number;
+  missionDate?: string;
   readiness: number;
+  readinessKnown: boolean;
+  readinessConfidence?: number;
   readinessNote: string;
   sourceLabel: string;
   strands: StrandProgress[];
+  planActivities?: Partial<Record<StrandKey, PlanActivityView>>;
   nextAction: NextBestAction;
   weakestAreas: WeakArea[];
   momentum: {
@@ -79,6 +94,32 @@ export interface Kr40Snapshot {
     recallable: number;
     productive: number;
     automatic: number;
+  };
+}
+
+/** Canonical KR40 boss-battle checkpoints from the study plan. */
+export const CANONICAL_MILESTONES = [
+  { day: 1, type: AssessmentType.BASELINE, title: "Baseline" },
+  { day: 7, type: AssessmentType.SELF_INTRODUCTION, title: "One-minute self-introduction" },
+  { day: 14, type: AssessmentType.GUIDED_CONVERSATION, title: "Five-minute guided conversation" },
+  { day: 20, type: AssessmentType.EVERYDAY_CONVERSATION, title: "Everyday unscripted conversation" },
+  { day: 25, type: AssessmentType.ACADEMIC_INTERESTS, title: "Self + academic interests" },
+  { day: 30, type: AssessmentType.LS_FACE_EXPLANATION, title: "LS-Face explanation + Q&A" },
+  { day: 35, type: AssessmentType.PROFESSOR_CONVERSATION, title: "Professor conversation" },
+  { day: 38, type: AssessmentType.CONFERENCE_SIMULATION, title: "Conference simulation" },
+  { day: 40, type: AssessmentType.FINAL_SIMULATION, title: "Final IW-FCV simulation" },
+] as const;
+
+export function canonicalBossBattleForDay(day: number): BossBattle {
+  const normalizedDay = Math.max(1, Math.min(MISSION_DAYS, Math.round(day)));
+  const milestone = CANONICAL_MILESTONES.find((item) => item.day >= normalizedDay)
+    ?? CANONICAL_MILESTONES[CANONICAL_MILESTONES.length - 1];
+  return {
+    day: milestone.day,
+    type: milestone.type,
+    title: milestone.title,
+    description: "Measure usable communication, not perfection: comprehension, response, repair, and initiative.",
+    daysAway: Math.max(0, milestone.day - normalizedDay),
   };
 }
 
@@ -187,7 +228,9 @@ export function getBaselineSnapshot(date = new Date()): Kr40Snapshot {
     day,
     totalDays,
     daysRemaining: domain.daysRemaining,
+    missionDate: date.toLocaleDateString("en-CA", { timeZone: "Asia/Manila" }),
     readiness: domain.readiness,
+    readinessKnown: false,
     readinessNote: "Run the baseline to establish an evidence-backed starting point.",
     sourceLabel: "No evidence recorded",
     strands: [
@@ -255,20 +298,15 @@ export function getBaselineSnapshot(date = new Date()): Kr40Snapshot {
       targetMinutes: 1120,
       note: "A minimum day is 40 minutes: 10 per strand. Missed days do not erase evidence.",
     },
-    nextBossBattle: {
-      day: 1,
-      title: "Baseline conversation",
-      description: "Record current speaking, listening, hesitation, Korean ratio, and repair ability.",
-      daysAway: 0,
-    },
+    nextBossBattle: canonicalBossBattleForDay(day),
     skills: [
-      { label: "Listening", value: skills.listening, note: "awaiting evidence" },
-      { label: "Speaking", value: skills.speaking, note: "awaiting evidence" },
-      { label: "Productive vocabulary", value: skills.productiveVocabulary, note: "awaiting evidence" },
-      { label: "Grammar & chunks", value: skills.grammarChunks, note: "awaiting evidence" },
-      { label: "Automaticity", value: skills.automaticity, note: "awaiting evidence" },
-      { label: "Pronunciation", value: skills.pronunciation, note: "awaiting evidence" },
-      { label: "Conference Korean", value: skills.conference, note: "awaiting evidence" },
+      { label: "Listening", value: skills.listening, known: false, note: "awaiting evidence" },
+      { label: "Speaking", value: skills.speaking, known: false, note: "awaiting evidence" },
+      { label: "Productive vocabulary", value: skills.productiveVocabulary, known: false, note: "awaiting evidence" },
+      { label: "Grammar & chunks", value: skills.grammarChunks, known: false, note: "awaiting evidence" },
+      { label: "Automaticity", value: skills.automaticity, known: false, note: "awaiting evidence" },
+      { label: "Pronunciation", value: skills.pronunciation, known: false, note: "awaiting evidence" },
+      { label: "Conference Korean", value: skills.conference, known: false, note: "awaiting evidence" },
     ],
     productiveCounts: {
       recognized: 0,

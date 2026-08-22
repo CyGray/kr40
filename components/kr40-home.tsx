@@ -2,7 +2,9 @@ import Link from "next/link";
 import type { CSSProperties } from "react";
 
 import type { Kr40Snapshot } from "@/app/lib/kr40-baseline";
+import type { Kr40Controller, Kr40DataStatus } from "@/app/lib/kr40-view-model";
 import { Icon } from "@/components/kr40-icons";
+import { Kr40StatusBanner } from "@/components/kr40-status";
 
 const MISSION_PHASES = [
   {
@@ -58,14 +60,23 @@ function phaseAt(day: number) {
   return MISSION_PHASES.find((phase) => day >= phase.start && day <= phase.end) ?? MISSION_PHASES[4];
 }
 
-export function Kr40Home({ snapshot }: { snapshot: Kr40Snapshot }) {
+export function Kr40Home({
+  snapshot,
+  status = snapshot.hasEvidence ? "ready" : "baseline",
+  controller,
+}: {
+  snapshot: Kr40Snapshot;
+  status?: Kr40DataStatus;
+  controller?: Kr40Controller;
+}) {
   const completedMinutes = snapshot.strands.reduce((total, strand) => total + strand.minutes, 0);
   const minimumMinutes = snapshot.strands.reduce((total, strand) => total + strand.minimumMinutes, 0);
   const phase = phaseAt(snapshot.day);
-  const readinessText = snapshot.hasEvidence ? `${snapshot.readiness}%` : "—";
+  const readinessText = snapshot.readinessKnown ? `${snapshot.readiness}%` : "—";
 
   return (
     <div className="home-page">
+      <Kr40StatusBanner status={status} controller={controller} />
       <header className="mission-header" aria-labelledby="home-heading">
         <div>
           <p className="eyebrow">IW-FCV Korean mission · September 30, 2026</p>
@@ -127,17 +138,19 @@ export function Kr40Home({ snapshot }: { snapshot: Kr40Snapshot }) {
           <p className="section-label">IW-FCV readiness</p>
           <div className="readiness-value">
             <strong className="tabular">{readinessText}</strong>
-            {snapshot.hasEvidence ? <span>percent</span> : <span>awaiting baseline</span>}
+            {snapshot.readinessKnown
+              ? <span>{snapshot.readinessConfidence !== undefined ? `${Math.round(snapshot.readinessConfidence * 100)}% confidence` : "derived percent"}</span>
+              : <span>{snapshot.hasEvidence ? "awaiting enough signal" : "awaiting baseline"}</span>}
           </div>
           <p>{snapshot.readinessNote}</p>
           <div
             className="readiness-track"
-            role={snapshot.hasEvidence ? "meter" : undefined}
-            aria-label={snapshot.hasEvidence ? "IW-FCV readiness" : undefined}
-            aria-valuemin={snapshot.hasEvidence ? 0 : undefined}
-            aria-valuemax={snapshot.hasEvidence ? 100 : undefined}
-            aria-valuenow={snapshot.hasEvidence ? snapshot.readiness : undefined}
-            aria-valuetext={snapshot.hasEvidence ? `${snapshot.readiness} percent` : undefined}
+            role={snapshot.readinessKnown ? "meter" : undefined}
+            aria-label={snapshot.readinessKnown ? "IW-FCV readiness" : undefined}
+            aria-valuemin={snapshot.readinessKnown ? 0 : undefined}
+            aria-valuemax={snapshot.readinessKnown ? 100 : undefined}
+            aria-valuenow={snapshot.readinessKnown ? snapshot.readiness : undefined}
+            aria-valuetext={snapshot.readinessKnown ? `${snapshot.readiness} percent` : undefined}
           >
             <span style={progressStyle(snapshot.readiness)} />
           </div>
@@ -260,7 +273,7 @@ export function Kr40Home({ snapshot }: { snapshot: Kr40Snapshot }) {
             <div className="skill-ledger-row" key={skill.label}>
               <span>{skill.label}</span>
               <div className="skill-line" aria-hidden="true"><i style={progressStyle(skill.value)} /></div>
-              <strong className="tabular">{snapshot.hasEvidence ? skill.value : "—"}</strong>
+              <strong className="tabular">{skill.known ? skill.value : "—"}</strong>
               <small>{skill.note}</small>
             </div>
           ))}
@@ -286,7 +299,13 @@ export function Kr40Home({ snapshot }: { snapshot: Kr40Snapshot }) {
 
       <p className="baseline-note">
         <Icon name="clipboard" size={15} />
-        Empty state is intentional. Connect Firestore and record evidence; KR40 will derive everything else.
+        {status === "ready"
+          ? "Projection synced. Counts move only when observable evidence supports them."
+          : status === "loading"
+            ? "Reading the private evidence ledger; derived values stay quiet until sync completes."
+            : status === "offline"
+              ? "Offline reference mode. Reconnect to read or write the private evidence ledger."
+              : "No evidence-backed state is visible yet. Sign in and record observable practice; KR40 derives everything else."}
       </p>
     </div>
   );

@@ -1,24 +1,59 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
-import {
+import type {
   getLearningSnapshot,
   getTodayPlan,
   recordEvidence,
   recordLearningSession,
-  type EvidenceInput,
-  type LearningSessionInput,
+  EvidenceInput,
+  LearningSessionInput,
 } from "../lib/firebase/repository";
+import type {
+  getConferenceContext,
+  getDueItems,
+  getItemProgress,
+  getMilestoneProgress,
+  getRecentSessions,
+  getSkillBreakdown,
+  recordBossBattle,
+  recordConversationAssessment,
+  recordReviewResults,
+  searchLanguageItems,
+  AssessmentObservationInput,
+  ReviewResultsInput,
+} from "../lib/firebase/coach-repository";
 import { getMcpUserUid } from "../server/mcp-auth";
+import { isRetryIntegrityConflict, isRetryIntegrityInput } from "../server/retry-integrity";
 import {
   getLearningSnapshotSchema,
   getTodayPlanSchema,
+  getConferenceContextSchema,
+  getDueItemsSchema,
+  getItemProgressSchema,
+  getMilestoneProgressSchema,
+  getRecentSessionsSchema,
+  getSkillBreakdownSchema,
   recordEvidenceSchema,
+  recordBossBattleSchema,
+  recordConversationAssessmentSchema,
   recordLearningSessionSchema,
+  recordReviewResultsSchema,
+  searchLanguageItemsSchema,
   timestampOrNow,
+  type GetConferenceContextInput,
+  type GetDueItemsInput,
+  type GetItemProgressInput,
   type GetLearningSnapshotInput,
+  type GetMilestoneProgressInput,
+  type GetRecentSessionsInput,
+  type GetSkillBreakdownInput,
   type GetTodayPlanInput,
+  type RecordBossBattleInput,
+  type RecordConversationAssessmentInput,
   type RecordEvidenceInput,
   type RecordLearningSessionInput,
+  type RecordReviewResultsInput,
+  type SearchLanguageItemsInput,
 } from "./schemas";
 
 export type McpToolDependencies = {
@@ -26,13 +61,47 @@ export type McpToolDependencies = {
   getTodayPlan: typeof getTodayPlan;
   recordLearningSession: typeof recordLearningSession;
   recordEvidence: typeof recordEvidence;
+  getDueItems: typeof getDueItems;
+  getItemProgress: typeof getItemProgress;
+  searchLanguageItems: typeof searchLanguageItems;
+  getRecentSessions: typeof getRecentSessions;
+  getSkillBreakdown: typeof getSkillBreakdown;
+  getMilestoneProgress: typeof getMilestoneProgress;
+  getConferenceContext: typeof getConferenceContext;
+  recordReviewResults: typeof recordReviewResults;
+  recordConversationAssessment: typeof recordConversationAssessment;
+  recordBossBattle: typeof recordBossBattle;
 };
 
 const defaultDependencies: McpToolDependencies = {
-  getLearningSnapshot,
-  getTodayPlan,
-  recordLearningSession,
-  recordEvidence,
+  getLearningSnapshot: (...args: Parameters<typeof getLearningSnapshot>) =>
+    import("../lib/firebase/repository").then(({ getLearningSnapshot: fn }) => fn(...args)),
+  getTodayPlan: (...args: Parameters<typeof getTodayPlan>) =>
+    import("../lib/firebase/repository").then(({ getTodayPlan: fn }) => fn(...args)),
+  recordLearningSession: (...args: Parameters<typeof recordLearningSession>) =>
+    import("../lib/firebase/repository").then(({ recordLearningSession: fn }) => fn(...args)),
+  recordEvidence: (...args: Parameters<typeof recordEvidence>) =>
+    import("../lib/firebase/repository").then(({ recordEvidence: fn }) => fn(...args)),
+  getDueItems: (...args: Parameters<typeof getDueItems>) =>
+    import("../lib/firebase/coach-repository").then(({ getDueItems: fn }) => fn(...args)),
+  getItemProgress: (...args: Parameters<typeof getItemProgress>) =>
+    import("../lib/firebase/coach-repository").then(({ getItemProgress: fn }) => fn(...args)),
+  searchLanguageItems: (...args: Parameters<typeof searchLanguageItems>) =>
+    import("../lib/firebase/coach-repository").then(({ searchLanguageItems: fn }) => fn(...args)),
+  getRecentSessions: (...args: Parameters<typeof getRecentSessions>) =>
+    import("../lib/firebase/coach-repository").then(({ getRecentSessions: fn }) => fn(...args)),
+  getSkillBreakdown: (...args: Parameters<typeof getSkillBreakdown>) =>
+    import("../lib/firebase/coach-repository").then(({ getSkillBreakdown: fn }) => fn(...args)),
+  getMilestoneProgress: (...args: Parameters<typeof getMilestoneProgress>) =>
+    import("../lib/firebase/coach-repository").then(({ getMilestoneProgress: fn }) => fn(...args)),
+  getConferenceContext: (...args: Parameters<typeof getConferenceContext>) =>
+    import("../lib/firebase/coach-repository").then(({ getConferenceContext: fn }) => fn(...args)),
+  recordReviewResults: (...args: Parameters<typeof recordReviewResults>) =>
+    import("../lib/firebase/coach-repository").then(({ recordReviewResults: fn }) => fn(...args)),
+  recordConversationAssessment: (...args: Parameters<typeof recordConversationAssessment>) =>
+    import("../lib/firebase/coach-repository").then(({ recordConversationAssessment: fn }) => fn(...args)),
+  recordBossBattle: (...args: Parameters<typeof recordBossBattle>) =>
+    import("../lib/firebase/coach-repository").then(({ recordBossBattle: fn }) => fn(...args)),
 };
 
 function jsonResult(value: unknown): CallToolResult {
@@ -47,7 +116,7 @@ function jsonResult(value: unknown): CallToolResult {
 }
 
 function errorResult(error: unknown): CallToolResult {
-  const message = error instanceof Error && error.message.startsWith("Invalid")
+  const message = isRetryIntegrityConflict(error) || isRetryIntegrityInput(error)
     ? error.message
     : "KR40 backend request failed";
   return {
@@ -109,6 +178,148 @@ export async function runRecordEvidence(
       timestamp: timestampOrNow(input.timestamp),
     };
     return jsonResult(await dependencies.recordEvidence(getMcpUserUid(), repositoryInput));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runGetDueItems(
+  args: GetDueItemsInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = getDueItemsSchema.parse(args);
+    return jsonResult(await dependencies.getDueItems(getMcpUserUid(), input.asOf, input.limit));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runGetItemProgress(
+  args: GetItemProgressInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = getItemProgressSchema.parse(args);
+    return jsonResult(await dependencies.getItemProgress(getMcpUserUid(), input.itemId));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runSearchLanguageItems(
+  args: SearchLanguageItemsInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = searchLanguageItemsSchema.parse(args);
+    return jsonResult(await dependencies.searchLanguageItems(
+      getMcpUserUid(),
+      input.query,
+      input.type,
+      input.tag,
+      input.limit,
+    ));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runGetRecentSessions(
+  args: GetRecentSessionsInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = getRecentSessionsSchema.parse(args);
+    return jsonResult(await dependencies.getRecentSessions(getMcpUserUid(), input.limit));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runGetSkillBreakdown(
+  args: GetSkillBreakdownInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = getSkillBreakdownSchema.parse(args);
+    return jsonResult(await dependencies.getSkillBreakdown(getMcpUserUid(), input.asOf));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runGetMilestoneProgress(
+  args: GetMilestoneProgressInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = getMilestoneProgressSchema.parse(args);
+    return jsonResult(await dependencies.getMilestoneProgress(getMcpUserUid(), input.asOf));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runGetConferenceContext(
+  args: GetConferenceContextInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = getConferenceContextSchema.parse(args);
+    void input;
+    return jsonResult(await dependencies.getConferenceContext(getMcpUserUid()));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runRecordReviewResults(
+  args: RecordReviewResultsInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = recordReviewResultsSchema.parse(args);
+    const repositoryInput: ReviewResultsInput = {
+      ...input,
+      source: "chatgpt_mcp",
+      timestamp: timestampOrNow(input.timestamp),
+    };
+    return jsonResult(await dependencies.recordReviewResults(getMcpUserUid(), repositoryInput));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runRecordConversationAssessment(
+  args: RecordConversationAssessmentInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = recordConversationAssessmentSchema.parse(args);
+    const repositoryInput: AssessmentObservationInput = {
+      ...input,
+      source: "chatgpt_mcp",
+      timestamp: timestampOrNow(input.timestamp),
+    };
+    return jsonResult(await dependencies.recordConversationAssessment(getMcpUserUid(), repositoryInput));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runRecordBossBattle(
+  args: RecordBossBattleInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = recordBossBattleSchema.parse(args);
+    const repositoryInput: AssessmentObservationInput = {
+      ...input,
+      source: "chatgpt_mcp",
+      timestamp: timestampOrNow(input.timestamp),
+    };
+    return jsonResult(await dependencies.recordBossBattle(getMcpUserUid(), repositoryInput));
   } catch (error) {
     return errorResult(error);
   }

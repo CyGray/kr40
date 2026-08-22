@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#f5f4ee" />
+    <meta name="description" content="KR40 offline conference conversation reference." />
+    <title>KR40 · Conference reference</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+        color: #18211e;
+        background: #f5f4ee;
+      }
+      * { box-sizing: border-box; }
+      body {
+        min-height: 100svh;
+        margin: 0;
+        padding: 24px;
+        background: linear-gradient(135deg, rgba(25, 111, 86, .06), transparent 45%), #f5f4ee;
+      }
+      main { width: min(100%, 760px); margin: 0 auto; }
+      header { border-top: 3px solid #196f56; padding-top: 18px; }
+      .eyebrow {
+        margin: 0 0 28px;
+        color: #196f56;
+        font-size: 12px;
+        font-weight: 800;
+        letter-spacing: .16em;
+        text-transform: uppercase;
+      }
+      h1, h2 { font-family: Georgia, "Noto Serif KR", serif; font-weight: 500; letter-spacing: -.03em; }
+      h1 { max-width: 14ch; margin: 0; font-size: clamp(42px, 10vw, 70px); line-height: .98; }
+      h2 { margin: 0; font-size: 30px; line-height: 1.1; }
+      .lede { max-width: 58ch; margin: 20px 0 0; color: #52605b; font-size: 16px; line-height: 1.6; }
+      .notice {
+        margin: 28px 0 0;
+        padding: 14px 16px;
+        border-left: 3px solid #c84b3c;
+        background: rgba(200, 75, 60, .07);
+        color: #52605b;
+        line-height: 1.55;
+      }
+      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-top: 28px; }
+      section { padding: 20px; border: 1px solid rgba(24, 33, 30, .16); background: rgba(255, 255, 255, .42); }
+      section > p { margin: 10px 0 0; color: #52605b; line-height: 1.55; }
+      .phrase { margin-top: 16px; padding-top: 14px; border-top: 1px solid rgba(24, 33, 30, .12); }
+      .phrase:first-of-type { margin-top: 18px; }
+      .korean { display: block; font-size: 18px; font-weight: 750; line-height: 1.45; }
+      .english { display: block; margin-top: 3px; color: #52605b; line-height: 1.45; }
+      ul { margin: 16px 0 0; padding-left: 20px; color: #52605b; line-height: 1.65; }
+      .slots { margin-top: 16px; padding: 14px; background: rgba(25, 111, 86, .08); line-height: 1.65; }
+      code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em; }
+      footer { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; padding-top: 18px; border-top: 1px solid rgba(24, 33, 30, .16); }
+      a { color: inherit; font-weight: 750; }
+      a:focus-visible { outline: 3px solid #c84b3c; outline-offset: 3px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <p class="eyebrow">KR40 · offline conference reference</p>
+        <h1>Keep useful Korean close.</h1>
+        <p class="lede">Compact prompts for IW-FCV 2026 introductions, professor conversations, research framing, and repair. Personal details and research claims stay blank until verified.</p>
+      </header>
+
+      <p class="notice"><strong>Fact-safe rule:</strong> this reference makes no claim about LS-Face methods, datasets, results, or your contribution. Fill only details you can defend from your actual brief.</p>
+
+      <div class="grid">
+        <section aria-labelledby="me-heading">
+          <h2 id="me-heading">Me</h2>
+          <p>Opening pattern: greeting → name → university → field → question back.</p>
+          <div class="phrase">
+            <span class="korean" lang="ko">안녕하세요. 저는 [이름]이라고 합니다.</span>
+            <span class="english">Hello. My name is [name].</span>
+          </div>
+          <div class="phrase">
+            <span class="korean" lang="ko">[대학교]에서 [전공]을 공부하고 있어요.</span>
+            <span class="english">I study [field] at [university].</span>
+          </div>
+          <div class="phrase">
+            <span class="korean" lang="ko">교수님은 어떤 연구를 하세요?</span>
+            <span class="english">What research do you do?</span>
+          </div>
+        </section>
+
+        <section aria-labelledby="professor-heading">
+          <h2 id="professor-heading">Professor</h2>
+          <p>Use comfortable <span lang="ko">해요체</span> with a few respectful patterns. Ask, listen, follow up.</p>
+          <div class="phrase">
+            <span class="korean" lang="ko">연구에 관심이 많습니다.</span>
+            <span class="english">I am very interested in research.</span>
+          </div>
+          <div class="phrase">
+            <span class="korean" lang="ko">그 연구에서 가장 중요한 점은 무엇인가요?</span>
+            <span class="english">What is most important in that research?</span>
+          </div>
+          <div class="phrase">
+            <span class="korean" lang="ko">오늘 말씀 정말 감사합니다.</span>
+            <span class="english">Thank you very much for speaking with me today.</span>
+          </div>
+        </section>
+
+        <section aria-labelledby="repair-heading">
+          <h2 id="repair-heading">Repair</h2>
+          <p>Repair keeps conversation alive. Use it early instead of silently guessing.</p>
+          <div class="phrase">
+            <span class="korean" lang="ko">다시 말씀해 주세요.</span>
+            <span class="english">Please say that again.</span>
+          </div>
+          <div class="phrase">
+            <span class="korean" lang="ko">조금 천천히 말씀해 주세요.</span>
+            <span class="english">Please speak a little more slowly.</span>
+          </div>
+          <div class="phrase">
+            <span class="korean" lang="ko">그 부분을 잘 못 들었어요.</span>
+            <span class="english">I did not catch that part.</span>
+          </div>
+          <div class="phrase">
+            <span class="korean" lang="ko">다르게 설명해 주실 수 있어요?</span>
+            <span class="english">Could you explain it another way?</span>
+          </div>
+          <div class="phrase">
+            <span class="korean" lang="ko">이해한 내용을 다시 말해 볼게요.</span>
+            <span class="english">Let me say back what I understood.</span>
+          </div>
+        </section>
+
+        <section aria-labelledby="research-heading">
+          <h2 id="research-heading">LS-Face</h2>
+          <p>Use Korean as framing and keep technical terms in English when clearer. Do not invent a method or result.</p>
+          <div class="phrase">
+            <span class="korean" lang="ko">LS-Face에 대해서 간단히 말씀드리면…</span>
+            <span class="english">To briefly explain LS-Face…</span>
+          </div>
+          <div class="slots"><strong>Defensible order:</strong><br />purpose → verified method words → tested setting → verified result → your actual role.<br /><br />The study plan names <code>LBPH</code>, <code>SFace</code>, and <code>cascade</code> as terms to explain at a high level. Confirm exact roles before speaking.</div>
+          <ul>
+            <li><span lang="ko">연구</span> · research</li>
+            <li><span lang="ko">컴퓨터 비전</span> · computer vision</li>
+            <li><span lang="ko">얼굴 인식</span> · face recognition</li>
+            <li><span lang="ko">모델</span> · model</li>
+            <li><span lang="ko">데이터셋</span> · dataset</li>
+            <li><span lang="ko">실험</span> · experiment</li>
+            <li><span lang="ko">결과</span> · result</li>
+            <li><span lang="ko">성능</span> · performance</li>
+          </ul>
+        </section>
+      </div>
+
+      <footer>
+        <a href="/">Back to KR40</a>
+        <span aria-hidden="true">·</span>
+        <span>Offline reference only. No edits or writes are queued.</span>
+      </footer>
+    </main>
+  </body>
+</html>

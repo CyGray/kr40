@@ -10,9 +10,24 @@ export function PwaRegister() {
       !("serviceWorker" in navigator)
     ) return;
 
-    void navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {
+    const registration = navigator.serviceWorker.register("/sw.js", {
+      scope: "/",
+      updateViaCache: "none",
+    });
+
+    const refreshServiceWorker = () => {
+      void registration.then((current) => current.update()).catch(() => {
+        // Offline support is progressive enhancement; app remains usable without it.
+      });
+    };
+
+    window.addEventListener("online", refreshServiceWorker);
+
+    void registration.catch(() => {
       // Offline support is progressive enhancement; app remains usable without it.
     });
+
+    return () => window.removeEventListener("online", refreshServiceWorker);
   }, []);
 
   return null;

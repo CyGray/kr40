@@ -9,10 +9,22 @@ import {
   NAVIGATION_ITEMS,
   type ViewKey,
 } from "@/app/lib/kr40-baseline";
+import {
+  adaptLearningSnapshot,
+  statusFromSnapshot,
+  type Kr40Controller,
+  type Kr40DataStatus,
+  type Kr40ViewData,
+} from "@/app/lib/kr40-view-model";
 import { Icon } from "@/components/kr40-icons";
+import { Kr40Conference } from "@/components/kr40-conference";
 import { Kr40Home } from "@/components/kr40-home";
-import { Kr40Placeholder } from "@/components/kr40-placeholder";
+import { Kr40Learn } from "@/components/kr40-learn";
+import { Kr40Progress } from "@/components/kr40-progress";
+import { Kr40Speak } from "@/components/kr40-speak";
+import { Kr40Today } from "@/components/kr40-today";
 import { MISSION_START_DATE } from "@/src/domain/constants";
+import type { LearningSnapshot } from "@/src/domain/types";
 
 const MISSION_START_MINUTE = Math.floor(new Date(`${MISSION_START_DATE}T00:00:00+08:00`).getTime() / 60_000);
 
@@ -56,11 +68,26 @@ function Navigation({ activeView, mobile = false }: { activeView: ViewKey; mobil
   );
 }
 
-export function Kr40Shell({ initialView = "home" }: { initialView?: ViewKey }) {
+export function Kr40Shell({
+  initialView = "home",
+  snapshot: providedSnapshot,
+  domainSnapshot,
+  status: providedStatus,
+  controller,
+  data,
+}: {
+  initialView?: ViewKey;
+  snapshot?: import("@/app/lib/kr40-baseline").Kr40Snapshot;
+  domainSnapshot?: LearningSnapshot;
+  status?: Kr40DataStatus;
+  controller?: Kr40Controller;
+  data?: Kr40ViewData;
+}) {
   const pathname = usePathname();
   const activeView = viewFromPath(pathname) ?? initialView;
   const minute = useSyncExternalStore(subscribeToMinute, currentMinute, () => MISSION_START_MINUTE);
-  const snapshot = getBaselineSnapshot(new Date(minute * 60_000));
+  const snapshot = providedSnapshot ?? (domainSnapshot ? adaptLearningSnapshot(domainSnapshot) : getBaselineSnapshot(new Date(minute * 60_000)));
+  const status = providedStatus ?? statusFromSnapshot(snapshot);
 
   return (
     <div className="kr40-app">
@@ -102,7 +129,12 @@ export function Kr40Shell({ initialView = "home" }: { initialView?: ViewKey }) {
         </header>
 
         <main id="main-content" className="kr40-main">
-          {activeView === "home" ? <Kr40Home snapshot={snapshot} /> : <Kr40Placeholder view={activeView} />}
+          {activeView === "home" ? <Kr40Home snapshot={snapshot} status={status} controller={controller} /> : null}
+          {activeView === "today" ? <Kr40Today snapshot={snapshot} status={status} controller={controller} data={data} /> : null}
+          {activeView === "learn" ? <Kr40Learn snapshot={snapshot} status={status} controller={controller} data={data} /> : null}
+          {activeView === "speak" ? <Kr40Speak snapshot={snapshot} status={status} controller={controller} data={data} /> : null}
+          {activeView === "progress" ? <Kr40Progress snapshot={snapshot} status={status} controller={controller} data={data} /> : null}
+          {activeView === "conference" ? <Kr40Conference snapshot={snapshot} status={status} controller={controller} data={data} /> : null}
         </main>
 
         <footer className="kr40-footer">

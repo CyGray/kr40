@@ -1,5 +1,5 @@
-import { Kr40Shell } from "@/components/kr40-shell";
+import { Kr40LiveShell } from "@/components/kr40-live-shell";
 
 export default function HomePage() {
-  return <Kr40Shell initialView="home" />;
+  return <Kr40LiveShell initialView="home" />;
 }

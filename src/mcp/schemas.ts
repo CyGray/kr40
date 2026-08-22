@@ -2,7 +2,9 @@ import { z } from "zod";
 
 import { evidenceResultForType } from "../domain/mastery";
 import type {
+  AssessmentType as AssessmentTypeValue,
   EvidenceType,
+  LearningItemType as LearningItemTypeValue,
   SessionType as SessionTypeValue,
   StrandKey,
 } from "../domain/types";
@@ -19,6 +21,7 @@ const DOCUMENT_ID = z
   .string()
   .regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/, "Invalid document ID")
   .refine((value) => value !== "." && value !== "..", "Invalid document ID");
+const BATCH_ID = DOCUMENT_ID.refine((value) => value.length <= 96, "Batch idempotency key too long");
 const SOURCE = z.literal("chatgpt_mcp").default("chatgpt_mcp");
 
 export const evidenceTypeSchema = z.enum([
@@ -64,6 +67,24 @@ export const strandSchema = z.enum([
   "fluency",
 ]) satisfies z.ZodType<StrandKey>;
 
+export const learningItemTypeSchema = z.enum([
+  "lexeme",
+  "chunk",
+  "grammar",
+]) satisfies z.ZodType<LearningItemTypeValue>;
+
+export const assessmentTypeSchema = z.enum([
+  "baseline",
+  "self_introduction",
+  "guided_conversation",
+  "everyday_conversation",
+  "academic_interests",
+  "ls_face_explanation",
+  "professor_conversation",
+  "conference_simulation",
+  "final_simulation",
+]) satisfies z.ZodType<AssessmentTypeValue>;
+
 export const resultSchema = z.enum(["success", "failure", "partial", "neutral"]);
 
 export const getLearningSnapshotSchema = z
@@ -77,6 +98,48 @@ export const getTodayPlanSchema = z
     date: DATE_KEY.optional(),
   })
   .strict();
+
+export const getDueItemsSchema = z
+  .object({
+    asOf: ISO_TIMESTAMP.optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  })
+  .strict();
+
+export const getItemProgressSchema = z
+  .object({
+    itemId: DOCUMENT_ID,
+  })
+  .strict();
+
+export const searchLanguageItemsSchema = z
+  .object({
+    query: z.string().trim().min(1).max(200),
+    type: learningItemTypeSchema.optional(),
+    tag: z.string().trim().min(1).max(100).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  })
+  .strict();
+
+export const getRecentSessionsSchema = z
+  .object({
+    limit: z.number().int().min(1).max(100).optional(),
+  })
+  .strict();
+
+export const getSkillBreakdownSchema = z
+  .object({
+    asOf: ISO_TIMESTAMP.optional(),
+  })
+  .strict();
+
+export const getMilestoneProgressSchema = z
+  .object({
+    asOf: ISO_TIMESTAMP.optional(),
+  })
+  .strict();
+
+export const getConferenceContextSchema = z.object({}).strict();
 
 export const recordLearningSessionToolSchema = z
   .object({
@@ -132,10 +195,104 @@ export const recordEvidenceSchema = recordEvidenceToolSchema.refine(
   { message: "result must match evidence type", path: ["result"] },
 );
 
+const reviewObservationSchema = z
+  .object({
+    itemId: DOCUMENT_ID,
+    skill: skillSchema,
+    type: evidenceTypeSchema,
+    confidence: z.number().min(0).max(1).optional(),
+    latencyMs: z.number().int().min(0).max(600_000).optional(),
+    notes: z.string().max(2_000).optional(),
+  })
+  .strict();
+
+export const recordReviewResultsSchema = z
+  .object({
+    idempotencyKey: BATCH_ID,
+    source: SOURCE,
+    timestamp: ISO_TIMESTAMP.optional(),
+    sessionId: DOCUMENT_ID.optional(),
+    items: z.array(reviewObservationSchema).min(1).max(50),
+  })
+  .strict();
+
+const assessmentScoresSchema = z
+  .object({
+    comprehension: z.number().min(0).max(100).optional(),
+    responseQuality: z.number().min(0).max(100).optional(),
+    responseLatency: z.number().min(0).max(100).optional(),
+    grammar: z.number().min(0).max(100).optional(),
+    vocabulary: z.number().min(0).max(100).optional(),
+    naturalness: z.number().min(0).max(100).optional(),
+    koreanRatio: z.number().min(0).max(100).optional(),
+    repairAbility: z.number().min(0).max(100).optional(),
+    initiative: z.number().min(0).max(100).optional(),
+  })
+  .strict()
+  .refine((value) => Object.values(value).some((score) => score !== undefined), "At least one assessment score required");
+
+const assessmentMetricsSchema = z
+  .object({
+    durationSec: z.number().int().min(1).max(86_400),
+    koreanRatio: z.number().min(0).max(1).optional(),
+    englishEscapes: z.number().int().min(0).max(10_000).optional(),
+    repairAttempts: z.number().int().min(0).max(10_000).optional(),
+    successfulRepairs: z.number().int().min(0).max(10_000).optional(),
+    newItemsEncountered: z.number().int().min(0).max(10_000).optional(),
+    productiveItemsObserved: z.number().int().min(0).max(10_000).optional(),
+    responseLatencyMs: z.number().int().min(0).max(600_000).optional(),
+    comprehensionSuccesses: z.number().int().min(0).max(10_000).optional(),
+    comprehensionAttempts: z.number().int().min(0).max(10_000).optional(),
+    weakGrammar: z.array(z.string().max(200)).max(50).optional(),
+    strengths: z.array(z.string().max(200)).max(50).optional(),
+  })
+  .strict()
+  .refine(
+    (value) => value.successfulRepairs === undefined ||
+      (value.repairAttempts !== undefined && value.successfulRepairs <= value.repairAttempts),
+    "successfulRepairs requires repairAttempts and cannot exceed it",
+  )
+  .refine(
+    (value) => value.comprehensionSuccesses === undefined ||
+      (value.comprehensionAttempts !== undefined && value.comprehensionSuccesses <= value.comprehensionAttempts),
+    "comprehensionSuccesses requires comprehensionAttempts and cannot exceed it",
+  );
+
+const assessmentObservationToolSchema = z
+  .object({
+    idempotencyKey: BATCH_ID,
+    assessmentId: DOCUMENT_ID.optional(),
+    type: assessmentTypeSchema,
+    source: SOURCE,
+    timestamp: ISO_TIMESTAMP.optional(),
+    completedAt: ISO_TIMESTAMP.optional(),
+    sessionId: DOCUMENT_ID.optional(),
+    scenarioId: DOCUMENT_ID.optional(),
+    scores: assessmentScoresSchema,
+    metrics: assessmentMetricsSchema.optional(),
+    notes: z.string().max(2_000).optional(),
+  })
+  .strict();
+
+export const recordConversationAssessmentSchema = assessmentObservationToolSchema;
+export const recordBossBattleSchema = assessmentObservationToolSchema;
+
 export type GetLearningSnapshotInput = z.infer<typeof getLearningSnapshotSchema>;
 export type GetTodayPlanInput = z.infer<typeof getTodayPlanSchema>;
-export type RecordLearningSessionInput = z.infer<typeof recordLearningSessionSchema>;
-export type RecordEvidenceInput = z.infer<typeof recordEvidenceSchema>;
+export type GetDueItemsInput = z.infer<typeof getDueItemsSchema>;
+export type GetItemProgressInput = z.infer<typeof getItemProgressSchema>;
+export type SearchLanguageItemsInput = z.infer<typeof searchLanguageItemsSchema>;
+export type GetRecentSessionsInput = z.infer<typeof getRecentSessionsSchema>;
+export type GetSkillBreakdownInput = z.infer<typeof getSkillBreakdownSchema>;
+export type GetMilestoneProgressInput = z.infer<typeof getMilestoneProgressSchema>;
+export type GetConferenceContextInput = z.infer<typeof getConferenceContextSchema>;
+// Tool callers send the schema input shape; defaults (notably source) are
+// applied by Zod, then the adapter overwrites server-owned fields.
+export type RecordLearningSessionInput = z.input<typeof recordLearningSessionSchema>;
+export type RecordEvidenceInput = z.input<typeof recordEvidenceSchema>;
+export type RecordReviewResultsInput = z.input<typeof recordReviewResultsSchema>;
+export type RecordConversationAssessmentInput = z.input<typeof recordConversationAssessmentSchema>;
+export type RecordBossBattleInput = z.input<typeof recordBossBattleSchema>;
 
 export function timestampOrNow(value: string | undefined): string {
   return value ?? new Date().toISOString();

@@ -16,6 +16,11 @@ npm-debug.log*
 .env*
 !.env.example
 
+# Firebase service-account files stay outside Git
+*firebase-adminsdk*.json
+*service-account*.json
+*serviceAccount*.json
+
 # OS/editor files
 .DS_Store
 Thumbs.db

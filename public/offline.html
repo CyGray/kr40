@@ -13,7 +13,9 @@
       .eyebrow { margin: 0 0 42px; color: #196f56; font-size: 12px; font-weight: 800; letter-spacing: .16em; text-transform: uppercase; }
       h1 { margin: 0; max-width: 10ch; font-family: Georgia, "Noto Serif KR", serif; font-size: clamp(42px, 12vw, 64px); font-weight: 500; line-height: .98; letter-spacing: -.04em; }
       p { margin: 22px 0 0; max-width: 34ch; color: #52605b; font-size: 16px; line-height: 1.6; }
-      a { display: inline-flex; min-height: 46px; align-items: center; margin-top: 30px; padding: 0 18px; border: 1px solid #18211e; color: inherit; font-weight: 750; text-decoration: none; }
+      .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 30px; }
+      a { display: inline-flex; min-height: 46px; align-items: center; padding: 0 18px; border: 1px solid #18211e; color: inherit; font-weight: 750; text-decoration: none; }
+      a.secondary { border-color: rgba(24, 33, 30, .35); }
       a:focus-visible { outline: 3px solid #c84b3c; outline-offset: 3px; }
       small { display: block; margin-top: 52px; color: #78827f; }
     </style>
@@ -22,8 +24,11 @@
     <main>
       <p class="eyebrow">KR40 · connection pause</p>
       <h1>잠시<br />오프라인.</h1>
-      <p>The learning record is safe. Reconnect to load today’s plan or record new evidence.</p>
-      <a href="/">Try again</a>
+      <p>No offline writes are queued. Reconnect to load today’s plan or save new evidence.</p>
+      <div class="actions">
+        <a href="/">Try again</a>
+        <a class="secondary" href="/conference-reference.html">Open conference reference</a>
+      </div>
       <small>Minimum viable day: 10 minutes in each strand.</small>
     </main>
   </body>

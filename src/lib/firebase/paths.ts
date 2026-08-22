@@ -46,6 +46,13 @@ export function summaryPath(uid: string): string {
   return `${userPath(uid)}/state/summary`;
 }
 
+export function conferenceContextPath(uid: string): string {
+  return `${userPath(uid)}/state/conference`;
+}
+
+/** Explicit name for callers rebuilding the derived learner read model. */
+export const learnerSummaryPath = summaryPath;
+
 export function curriculumPath(uid: string, date: string): string {
   return `${userPath(uid)}/curriculum/${assertDateKey(date)}`;
 }
@@ -77,6 +84,12 @@ export function idempotencyPath(uid: string, key: string): string {
 export function summaryRef(db: Firestore, uid: string): DocumentReference {
   return db.doc(summaryPath(uid));
 }
+
+export function conferenceContextRef(db: Firestore, uid: string): DocumentReference {
+  return db.doc(conferenceContextPath(uid));
+}
+
+export const learnerSummaryRef = summaryRef;
 
 export function curriculumRef(db: Firestore, uid: string, date: string): DocumentReference {
   return db.doc(curriculumPath(uid, date));

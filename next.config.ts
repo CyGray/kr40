@@ -4,6 +4,11 @@ const noStoreHeaders = [
   { key: "Cache-Control", value: "no-store, max-age=0" },
   { key: "CDN-Cache-Control", value: "no-store" },
   { key: "Vercel-CDN-Cache-Control", value: "no-store" },
+  { key: "Vary", value: "Authorization" },
+];
+
+const offlineReferenceHeaders = [
+  { key: "Cache-Control", value: "public, max-age=3600, must-revalidate" },
 ];
 
 const nextConfig: NextConfig = {
@@ -24,7 +29,11 @@ const nextConfig: NextConfig = {
         ],
       },
       { source: "/mcp", headers: noStoreHeaders },
+      { source: "/mcp/:path*", headers: noStoreHeaders },
+      { source: "/api", headers: noStoreHeaders },
       { source: "/api/:path*", headers: noStoreHeaders },
+      { source: "/offline.html", headers: offlineReferenceHeaders },
+      { source: "/conference-reference.html", headers: offlineReferenceHeaders },
       {
         source: "/sw.js",
         headers: [

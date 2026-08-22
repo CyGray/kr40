@@ -12,7 +12,7 @@ const mcpHandler = createMcpHandler(
     registerMcpTools(server);
   },
   {
-    serverInfo: { name: "kr40", version: "0.1.0" },
+    serverInfo: { name: "kr40", version: "0.5.0" },
     capabilities: { tools: {} },
   },
   {

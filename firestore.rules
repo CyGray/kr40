@@ -10,200 +10,84 @@ service cloud.firestore {
       return signedIn() && request.auth.uid == uid;
     }
 
-    function hasOnly(keys) {
-      return request.resource.data.keys().hasOnly(keys);
-    }
-
-    function clientSource() {
-      return request.resource.data.source in ['pwa', 'assessment'];
-    }
-
-    function optionalInt(field, maximum) {
-      return !(field in request.resource.data)
-        || (request.resource.data[field] is int
-          && request.resource.data[field] >= 0
-          && request.resource.data[field] <= maximum);
-    }
-
-    function optionalRatio(field) {
-      return !(field in request.resource.data)
-        || (request.resource.data[field] is number
-          && request.resource.data[field] >= 0
-          && request.resource.data[field] <= 1);
-    }
-
-    function evidenceResultMatchesType() {
-      return (request.resource.data.type == 'encounter' && request.resource.data.result == 'neutral')
-        || (request.resource.data.type in [
-          'recognition_success', 'prompted_recall_success',
-          'spontaneous_production_success', 'listening_comprehension_success',
-          'fluency_success', 'repair_success'
-        ] && request.resource.data.result == 'success')
-        || (request.resource.data.type in [
-          'recognition_failure', 'prompted_recall_failure', 'production_error',
-          'listening_comprehension_failure', 'repair_failure'
-        ] && request.resource.data.result == 'failure');
-    }
-
+    // Firestore is a read model for browser clients. All writes flow through
+    // verified server/Admin operations so evidence, sessions, and derived
+    // projections are committed atomically.
     match /users/{uid} {
       allow read: if ownUser(uid);
       allow write: if false;
 
+      // Seeded/reference data. Browser reads stay scoped to the signed-in uid;
+      // bootstrap and future conference context remain server-owned.
       match /languageItems/{itemId} {
         allow read: if ownUser(uid);
-        allow create: if ownUser(uid)
-          && hasOnly(['type', 'korean', 'english', 'tags', 'difficulty', 'importance', 'conferenceRelevance', 'notes', 'createdAt', 'updatedAt'])
-          && request.resource.data.type in ['lexeme', 'chunk', 'grammar'];
-        allow update: if ownUser(uid)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'type', 'korean', 'english', 'tags', 'difficulty', 'importance', 'conferenceRelevance', 'notes', 'updatedAt'
-          ])
-          && request.resource.data.type in ['lexeme', 'chunk', 'grammar'];
-        allow delete: if ownUser(uid);
+        allow write: if false;
       }
 
-      // Evidence is append-only for browser clients. Admin-backed MCP writes
-      // bypass rules and still use the same narrow document shape.
-      match /evidence/{evidenceId} {
-        allow read: if ownUser(uid);
-        allow create: if ownUser(uid)
-          && hasOnly([
-            'evidenceId', 'idempotencyKey', 'itemId', 'skill', 'type', 'result',
-            'confidence', 'latencyMs', 'source', 'timestamp', 'createdAt', 'sessionId', 'notes'
-          ])
-          && clientSource()
-          && request.resource.data.evidenceId == evidenceId
-          && request.resource.data.idempotencyKey is string
-          && request.resource.data.skill in [
-            'listening', 'speaking', 'productiveVocabulary', 'grammarChunks',
-            'automaticity', 'pronunciation', 'conference'
-          ]
-          && request.resource.data.type in [
-            'encounter', 'recognition_success', 'recognition_failure',
-            'prompted_recall_success', 'prompted_recall_failure',
-            'spontaneous_production_success', 'production_error',
-            'listening_comprehension_success', 'listening_comprehension_failure',
-            'fluency_success', 'repair_success', 'repair_failure'
-          ]
-          && request.resource.data.result in ['success', 'failure', 'partial', 'neutral']
-          && evidenceResultMatchesType();
-        allow update, delete: if false;
-      }
-
-      match /sessions/{sessionId} {
-        allow read: if ownUser(uid);
-        allow create: if ownUser(uid)
-          && hasOnly([
-            'sessionId', 'idempotencyKey', 'type', 'strand', 'source', 'timestamp', 'createdAt',
-            'durationSec', 'koreanRatio', 'englishEscapes', 'repairAttempts',
-            'successfulRepairs', 'newItemsEncountered', 'productiveItemsObserved',
-            'weakGrammar', 'strengths', 'topic', 'scenario', 'notes'
-          ])
-          && clientSource()
-          && request.resource.data.sessionId == sessionId
-          && request.resource.data.idempotencyKey is string
-          && request.resource.data.type in [
-            'input', 'study', 'output', 'fluency', 'conversation', 'review', 'assessment', 'other'
-          ]
-          && request.resource.data.strand in ['input', 'study', 'output', 'fluency']
-          && request.resource.data.durationSec is int
-          && request.resource.data.durationSec > 0
-          && request.resource.data.durationSec <= 86400
-          && optionalRatio('koreanRatio')
-          && optionalInt('englishEscapes', 10000)
-          && optionalInt('repairAttempts', 10000)
-          && optionalInt('successfulRepairs', 10000)
-          && optionalInt('newItemsEncountered', 10000)
-          && optionalInt('productiveItemsObserved', 10000)
-          && (!('successfulRepairs' in request.resource.data)
-            || ('repairAttempts' in request.resource.data
-              && request.resource.data.successfulRepairs <= request.resource.data.repairAttempts));
-        allow update, delete: if false;
-      }
-
-      match /dailyLogs/{date} {
-        allow read: if ownUser(uid);
-        allow create, update: if ownUser(uid)
-          && hasOnly([
-            'date', 'missionDay', 'minutesByStrand', 'activities', 'sessionIds',
-            'evidenceCount', 'completed', 'notes', 'updatedAt', 'createdAt'
-          ])
-          && request.resource.data.date == date
-          && request.resource.data.missionDay is int
-          && request.resource.data.missionDay >= 0
-          && request.resource.data.missionDay <= 40
-          && request.resource.data.minutesByStrand is map
-          && request.resource.data.minutesByStrand.keys().hasOnly(['input', 'study', 'output', 'fluency'])
-          && request.resource.data.minutesByStrand.input is int
-          && request.resource.data.minutesByStrand.study is int
-          && request.resource.data.minutesByStrand.output is int
-          && request.resource.data.minutesByStrand.fluency is int
-          && request.resource.data.minutesByStrand.input >= 0
-          && request.resource.data.minutesByStrand.study >= 0
-          && request.resource.data.minutesByStrand.output >= 0
-          && request.resource.data.minutesByStrand.fluency >= 0;
-        allow delete: if false;
-      }
-
-      match /assessments/{assessmentId} {
-        allow read: if ownUser(uid);
-        allow create, update: if ownUser(uid)
-          && hasOnly([
-            'assessmentId', 'type', 'missionDay', 'startedAt', 'completedAt',
-            'sessionId', 'scenarioId', 'scores', 'overallScore', 'evidenceIds',
-            'notes', 'source', 'createdAt', 'updatedAt'
-          ])
-          && clientSource()
-          && request.resource.data.assessmentId == assessmentId
-          && request.resource.data.type in [
-            'baseline', 'self_introduction', 'guided_conversation',
-            'everyday_conversation', 'academic_interests', 'ls_face_explanation',
-            'professor_conversation', 'conference_simulation', 'final_simulation'
-          ]
-          && request.resource.data.missionDay is int
-          && request.resource.data.missionDay >= 0
-          && request.resource.data.missionDay <= 40
-          && request.resource.data.scores is map;
-        allow delete: if false;
-      }
-
-      match /scenarios/{scenarioId} {
-        allow read: if ownUser(uid);
-        allow create, update: if ownUser(uid)
-          && hasOnly([
-            'scenarioId', 'category', 'title', 'objective', 'prompts', 'tags',
-            'difficulty', 'conferenceRelevance', 'estimatedMinutes', 'active',
-            'notes', 'updatedAt', 'createdAt'
-          ])
-          && request.resource.data.scenarioId == scenarioId
-          && request.resource.data.category in [
-            'everyday', 'small-talk', 'university', 'research', 'professor', 'iw-fcv', 'repair'
-          ];
-        allow delete: if ownUser(uid);
-      }
-
-      // Curriculum is published/reference data. Clients read own plan but do
-      // not rewrite it from the browser.
       match /curriculum/{date} {
         allow read: if ownUser(uid);
         allow write: if false;
       }
 
-      // Derived state is server-owned. Browser can inspect own values only.
+      match /scenarios/{scenarioId} {
+        allow read: if ownUser(uid);
+        allow write: if false;
+      }
+
+      match /assessments/{assessmentId} {
+        allow read: if ownUser(uid);
+        allow write: if false;
+      }
+
+      match /conferenceContext/{contextId} {
+        allow read: if ownUser(uid);
+        allow write: if false;
+      }
+
+      match /bootstrap/{seedId} {
+        allow read: if ownUser(uid);
+        allow write: if false;
+      }
+
+      // Durable append-only records are written by verified Admin operations.
+      // Direct browser writes would skip projection/rebuild and are denied.
+      match /evidence/{evidenceId} {
+        allow read: if ownUser(uid);
+        allow write: if false;
+      }
+
+      match /sessions/{sessionId} {
+        allow read: if ownUser(uid);
+        allow write: if false;
+      }
+
+      // Derived/cache documents are server-owned. Browser may inspect only its
+      // own projection; it cannot forge, append, update, or delete state.
+      match /dailyLogs/{date} {
+        allow read: if ownUser(uid);
+        allow write: if false;
+      }
+
       match /itemProgress/{itemId} {
         allow read: if ownUser(uid);
         allow write: if false;
       }
 
       match /state/{stateId} {
-        allow read: if ownUser(uid) && stateId == 'summary';
+        allow read: if ownUser(uid) && stateId in ['summary', 'conference'];
         allow write: if false;
       }
 
-      // Idempotency guards are never client-readable or client-writable.
+      // Idempotency guards must never be observable or client-writable.
       match /idempotency/{key} {
         allow read, write: if false;
       }
+    }
+
+    // Unknown users/collections/paths stay denied even if a client guesses a
+    // valid-looking document path.
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

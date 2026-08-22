@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 
 import { PwaRegister } from "@/components/pwa-register";
+import { Kr40AuthProvider } from "@/components/kr40-auth-provider";
 
 import "./globals.css";
 
@@ -29,8 +30,10 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   return (
     <html lang="en">
       <body>
-        <PwaRegister />
-        {children}
+        <Kr40AuthProvider>
+          <PwaRegister />
+          {children}
+        </Kr40AuthProvider>
       </body>
     </html>
   );

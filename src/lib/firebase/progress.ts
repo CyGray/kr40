@@ -1,4 +1,5 @@
-import type { ItemProgress, LearningItem } from "../../domain/types";
+import { deriveItemProgress } from "../../domain/mastery";
+import type { Evidence, ItemProgress, LearningItem } from "../../domain/types";
 
 /** Firestore adapter types; mastery/review behavior lives in src/domain. */
 export type FirestoreProgress = Partial<ItemProgress> & { itemId: string };
@@ -32,6 +33,23 @@ export function progressToFirestore(progress: ItemProgress): Record<string, unkn
     if (result[key] === undefined) delete result[key];
   }
   return result;
+}
+
+/** Rebuild one cache row from append-only evidence; never mutates input. */
+export function progressFromEvidence(
+  itemId: string,
+  evidence: readonly Evidence[],
+): ItemProgress {
+  return deriveItemProgress(itemId, evidence);
+}
+
+/** Stable item-id ordering used when rebuilding a whole progress cache. */
+export function progressItemIdsFromEvidence(evidence: readonly Evidence[]): string[] {
+  return [...new Set(
+    evidence
+      .map((event) => event.itemId)
+      .filter((itemId): itemId is string => typeof itemId === "string"),
+  )].sort();
 }
 
 export function learningItemFromFirestore(

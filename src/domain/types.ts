@@ -302,6 +302,26 @@ export interface SkillScoreRecord {
   updatedAt?: ISODateTime;
 }
 
+/**
+ * Evidence-backed skill record used by the projection layer.
+ *
+ * `score: null` means no observable signal exists yet.  Consumers must use
+ * `known`/`confidence` instead of treating an unobserved skill as a real zero.
+ */
+export interface DerivedSkillRecord {
+  skill: SkillKey;
+  score: Score100 | null;
+  confidence: UnitInterval;
+  evidenceCount: number;
+  sessionCount: number;
+  successfulEvidenceCount: number;
+  failedEvidenceCount: number;
+  known: boolean;
+  updatedAt?: ISODateTime;
+}
+
+export type SkillRecords = Record<SkillKey, DerivedSkillRecord>;
+
 export interface SkillScores {
   listening: Score100;
   speaking: Score100;
@@ -366,6 +386,10 @@ export interface CurriculumActivity {
   itemIds?: string[];
   scenarioIds?: string[];
   status?: ActivityStatus;
+  /** Human-readable deterministic explanation for why action was selected. */
+  explanation?: string;
+  /** Stable machine-readable signals used to audit planner decisions. */
+  signals?: string[];
 }
 
 export interface CurriculumPlan {
@@ -374,8 +398,38 @@ export interface CurriculumPlan {
   missionDay: number;
   focus?: string[];
   activities: CurriculumActivity[];
+  /** Derived daily-plan fields. Base phase plans may omit them. */
+  adaptive?: boolean;
+  productiveReviewItemIds?: string[];
+  nextBestAction?: CurriculumActivity;
+  stretch?: CurriculumActivity;
+  adaptiveSignals?: string[];
   generatedAt?: ISODateTime;
   updatedAt?: ISODateTime;
+}
+
+export interface BossProximity {
+  daysUntil: number;
+  assessmentId?: string;
+  /** Optional mission relevance supplied by the caller; never an AI score. */
+  conferenceRelevance?: UnitInterval;
+}
+
+/** Pure input for deterministic adaptation of a canonical phase plan. */
+export interface AdaptiveDailyPlanInput {
+  basePlan: CurriculumPlan;
+  asOf: ISODateTime;
+  /** Override only when the caller is replaying a plan for another mission day. */
+  missionDay?: number;
+  skillRecords: SkillRecords;
+  itemProgress?: readonly ItemProgress[];
+  items?: readonly LearningItem[];
+  dueItemIds?: readonly string[];
+  today?: StrandMinutes;
+  recentSessions?: readonly LearningSession[];
+  recentEvidence?: readonly Evidence[];
+  conferenceRelevance?: UnitInterval;
+  nextBoss?: BossProximity;
 }
 
 export interface ReadinessBreakdown {
@@ -394,14 +448,84 @@ export interface LearningSnapshot {
   missionDay: number;
   daysRemaining: number;
   readiness: Score100;
+  readinessKnown?: boolean;
+  readinessConfidence?: UnitInterval;
   skills: SkillScores;
+  skillRecords?: SkillRecords;
   weakest: SkillKey[];
   dueItems: number;
   dueItemIds?: string[];
+  evidenceCount?: number;
+  sessionCount?: number;
   recentProblems?: string[];
   recentWins?: string[];
   today: StrandMinutes;
   nextBestAction?: CurriculumActivity;
   readinessBreakdown?: ReadinessBreakdown[];
+  momentum?: MomentumSummary;
+  productiveCounts?: ProductiveCounts;
   updatedAt?: ISODateTime;
+}
+
+export interface ProductiveCounts {
+  recognized: number;
+  recallable: number;
+  productive: number;
+  automatic: number;
+  productiveItemIds?: string[];
+}
+
+export interface MomentumComponents {
+  consistency: number;
+  volume: number;
+  balance: number;
+  weights: {
+    consistency: 0.45;
+    volume: 0.35;
+    balance: 0.2;
+  };
+}
+
+/** Seven-day momentum, all component scores expressed 0..100. */
+export interface MomentumSummary {
+  score: Score100;
+  consistencyDays: number;
+  learningMinutes: number;
+  targetMinutes: number;
+  byStrand: StrandMinutes;
+  components: MomentumComponents;
+  label: string;
+}
+
+export interface DerivedReadiness {
+  /** Null until at least one evidence-backed skill contributes. */
+  score: Score100 | null;
+  confidence: UnitInterval;
+  /** Requires confidence-qualified observations covering 40% of fixed rubric weight. */
+  known: boolean;
+  /** Always retains every mission skill; unknown skills contribute no score. */
+  breakdown: ReadinessBreakdown[];
+}
+
+/** One deterministic readiness checkpoint replayed from durable activity. */
+/** Persisted compact read model. Durable evidence/sessions remain canonical. */
+export interface LearnerSummary {
+  version: 2;
+  skills: SkillScores;
+  skillRecords: SkillRecords;
+  readiness: Score100;
+  readinessKnown: boolean;
+  readinessConfidence: UnitInterval;
+  readinessBreakdown: ReadinessBreakdown[];
+  evidenceCount: number;
+  sessionCount: number;
+  dueItems: number;
+  dueItemIds: string[];
+  productiveCounts: ProductiveCounts;
+  recentProblems: string[];
+  recentWins: string[];
+  momentum: MomentumSummary;
+  weakest: SkillKey[];
+  nextBestAction: CurriculumActivity;
+  updatedAt: ISODateTime;
 }

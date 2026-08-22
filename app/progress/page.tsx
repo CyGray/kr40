@@ -1,5 +1,5 @@
-import { Kr40Shell } from "@/components/kr40-shell";
+import { Kr40LiveShell } from "@/components/kr40-live-shell";
 
 export default function ProgressPage() {
-  return <Kr40Shell initialView="progress" />;
+  return <Kr40LiveShell initialView="progress" />;
 }
