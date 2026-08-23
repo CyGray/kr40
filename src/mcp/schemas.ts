@@ -152,8 +152,12 @@ const checkpointDetailsSchema = z
   })
   .strict();
 
-/** Bounded coaching memory, not a diary and never a mastery input. */
-export const saveLearningNoteSchema = z
+/**
+ * MCP SDK tool metadata must be an object schema. Keep the cross-field
+ * refinement below for execution, but register this object form so clients
+ * receive the actual bounded fields rather than an empty fallback schema.
+ */
+export const saveLearningNoteToolSchema = z
   .object({
     idempotencyKey: BATCH_ID,
     noteId: DOCUMENT_ID.optional(),
@@ -161,7 +165,10 @@ export const saveLearningNoteSchema = z
     text: z.string().trim().min(1).max(1_200).optional(),
     checkpoint: checkpointDetailsSchema.optional(),
   })
-  .strict()
+  .strict();
+
+/** Bounded coaching memory, not a diary and never a mastery input. */
+export const saveLearningNoteSchema = saveLearningNoteToolSchema
   .superRefine((value, context) => {
     if (value.category === "checkpoint" && !value.checkpoint) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ["checkpoint"], message: "Checkpoint details are required" });

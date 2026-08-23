@@ -18,7 +18,7 @@ import {
   searchLanguageItemsSchema,
   upsertLanguageItemsSchema,
   completeDailyActivitySchema,
-  saveLearningNoteSchema,
+  saveLearningNoteToolSchema,
 } from "./schemas";
 import {
   runGetConferenceContext,
@@ -177,7 +177,7 @@ export function registerMcpTools(server: McpServer): void {
     {
       title: "Save a KR40 coaching checkpoint or bounded note",
       description: "Use when a coaching turn pauses or yields a durable coaching observation, temporary constraint, or unresolved issue. Checkpoints carry the exact next action and introduced/pending item IDs; notes never alter evidence, mastery, readiness, or skill scores. Retry with the same idempotency key is safe.",
-      inputSchema: saveLearningNoteSchema,
+      inputSchema: saveLearningNoteToolSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     (args) => runSaveLearningNote(args),

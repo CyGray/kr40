@@ -370,6 +370,28 @@ Write schemas require a bounded `idempotencyKey`; the MCP adapter owns `source: 
 
 `get_learning_snapshot` carries both the immutable planned calendar milestone and the actual active-study-day ordinal. A completed baseline is explicit Day 0; skipped dates create no catch-up debt; the conference countdown remains calendar-correct. Use the [coaching protocol](./docs/KR40_COACHING_PROTOCOL.md) for the required catalog → evidence → micro-session → checkpoint workflow and the opt-in Burst 4 continuity bootstrap.
 
+### Refreshing ChatGPT custom-app actions
+
+`/mcp` generates its `tools/list` response dynamically; there is no separate
+checked-in connector manifest to regenerate. ChatGPT workspace apps keep an
+approved snapshot of actions, however, so a successful server deployment does
+not automatically make a newly added tool selectable in existing chats.
+
+- **Enterprise/Edu:** an app admin opens **Workspace settings → Apps → KR40 →
+  … → Action control → Refresh**, reviews the discovered actions, enables the
+  new actions (they are disabled by default), and saves/publishes the change.
+- **Business:** published custom apps cannot currently be updated in place.
+  An admin must recreate the custom app, run **Scan Tools**, and publish the
+  replacement before reconnecting it.
+- **Developer-mode draft:** use the app's **Scan Tools** / refresh control
+  after deployment, then open a new chat and add KR40 again. Re-authenticate
+  only if ChatGPT asks for it; disconnecting alone does not refresh a
+  workspace-approved action snapshot.
+
+After the refresh, start a new chat, add KR40, and check that discovery lists
+18 actions including `upsert_language_items`, `save_learning_note`, and
+`complete_daily_activity`. See OpenAI's [custom MCP app update guidance](https://help.openai.com/en/articles/12584461-developer-mode-and-full-mcp-connectors-in-chatgpt).
+
 ## Offline and cache behavior
 
 The service worker may cache the public app shell, `offline.html`, icons, and the static `conference-reference.html`. The conference reference contains placeholders and verified LS-Face context only; it has no private learner data and queues no writes.
