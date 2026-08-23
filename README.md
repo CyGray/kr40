@@ -22,7 +22,7 @@ Google Auth ── browser Firebase SDK ──┐
                                       v
 PWA ── verified /api routes ── Firestore ── Firebase Admin SDK/ADC
                                       ^
-ChatGPT ── bearer-authenticated /mcp ─┘
+ChatGPT ── OAuth 2.1 + PKCE /mcp ────┘
 ```
 
 - Firestore is persisted truth. Durable evidence and learning sessions are the audit record.
@@ -33,6 +33,8 @@ ChatGPT ── bearer-authenticated /mcp ─┘
 - Four Strands remain `input`, `study`, `output`, and `fluency`: 40-minute targets, 10-minute minimum per strand, 160 minutes for a full day, 40 minutes for a minimum day.
 - All accepted writes carry server-owned source/timestamp and an idempotency key. Retry payloads must match the original request.
 - Production browser and MCP identity comes from verified auth plus server-owned `KR40_USER_UID`; callers never select a UID.
+- Remote MCP advertises OAuth 2.1 authorization-code flow with S256 PKCE. Public CIMD clients are restricted to the supported client-metadata origins; authorization codes are opaque, short-lived, single-use, and bound to client, exact redirect URI, resource, and PKCE verifier.
+- Access tokens are opaque and server-managed. Refresh tokens rotate atomically, and reuse of a rotated token is rejected. OAuth metadata, authorization, and token responses never cache or log credentials.
 - Browser writes go through verified server routes. Firestore rules deny direct writes to evidence, sessions, derived state, idempotency, and reference data.
 - API and MCP responses are `no-store`. The service worker caches only public static shell/reference assets, never authenticated requests, secrets, `/api`, or `/mcp` responses.
 
@@ -88,8 +90,14 @@ FIREBASE_ADMIN_PRIVATE_KEY=
 # Optional local ADC path. Keep referenced JSON outside this repository.
 GOOGLE_APPLICATION_CREDENTIALS=
 
-# Personal-build allow-list and remote MCP bearer.
+# Personal-build allow-list and public OAuth origin.
 KR40_USER_UID=
+# Exact external origin serving this deployment, e.g. https://kr.kyleuy.com.
+# Required for remote OAuth metadata/redirect validation; omit for local-only work.
+KR40_PUBLIC_ORIGIN=
+
+# Optional compatibility bearer for non-OAuth MCP clients. Never use this for
+# ChatGPT OAuth, and never put it in a URL or tool argument.
 KR40_MCP_BEARER_TOKEN=
 
 # Local/test-only server emulator routing.
@@ -99,7 +107,7 @@ FIRESTORE_EMULATOR_HOST=
 
 `FIREBASE_PRIVATE_KEY` may be one environment value containing escaped `\n` sequences. The Admin adapter converts those sequences to real newlines before creating the Firebase credential. Alternatively, use ADC (`GOOGLE_APPLICATION_CREDENTIALS`) locally or managed Google credentials on the server. Do not commit the downloaded service-account JSON.
 
-Generate a strong MCP secret outside source control:
+For an optional non-OAuth compatibility client, generate a strong MCP bearer outside source control:
 
 ```powershell
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
@@ -124,7 +132,9 @@ Store the result only in `KR40_MCP_BEARER_TOKEN` on the local server/Vercel. Rot
    `firestore.indexes.json` is currently empty; deploy it anyway so the deployed configuration matches the repository.
 6. Configure one Admin credential path: the `FIREBASE_*` triplet, the `FIREBASE_ADMIN_*` aliases, ADC, or managed runtime credentials. Keep private-key newline handling as described above.
 7. Deploy the app, sign in once with the intended Google account, then find that account's UID in Firebase Console → Authentication → Users. Copy the UID exactly into server-only `KR40_USER_UID`.
-8. Set a long random `KR40_MCP_BEARER_TOKEN` before exposing `/mcp`.
+8. Set `KR40_PUBLIC_ORIGIN` to the exact HTTPS origin serving the app (for this deployment, `https://kr.kyleuy.com`). Do not add a trailing slash or a path.
+9. Keep `KR40_USER_UID` server-only. OAuth uses opaque server-managed state; no OAuth signing key, client secret, or access-token value belongs in `.env.local`.
+10. If a non-OAuth MCP client still needs compatibility, set a long random `KR40_MCP_BEARER_TOKEN`; keep it server-only and rotate it if exposed.
 
 The production auth guard fails closed when `KR40_USER_UID` is missing and accepts only the configured Google account. Local development and emulator tests may omit the UID when emulator routing is explicit.
 
@@ -136,7 +146,8 @@ Set the same variables in the Vercel project settings (Project → Settings → 
 - optional `NEXT_PUBLIC_*_EMULATOR_*` values only for an intentional emulator deployment; normally leave them blank
 - `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY`, or the `FIREBASE_ADMIN_*` aliases
 - `KR40_USER_UID`
-- `KR40_MCP_BEARER_TOKEN`
+- `KR40_PUBLIC_ORIGIN` (for production, `https://kr.kyleuy.com`)
+- optional `KR40_MCP_BEARER_TOKEN` only for legacy/non-OAuth MCP clients
 - no `FIRESTORE_EMULATOR_HOST`, `FIREBASE_AUTH_EMULATOR_HOST`, or local ADC path in production
 
 Use Vercel's dashboard or CLI:
@@ -145,13 +156,13 @@ Use Vercel's dashboard or CLI:
 vercel link
 vercel env add NEXT_PUBLIC_FIREBASE_PROJECT_ID production
 vercel env add KR40_USER_UID production
-vercel env add KR40_MCP_BEARER_TOKEN production
+vercel env add KR40_PUBLIC_ORIGIN production
 vercel deploy --prod
 ```
 
 Repeat `vercel env add` for every required variable; paste the private key as one value with `\n` escapes. If using Git integration, push/deploy through the linked Vercel project instead. After the first deployment, add its stable hostname to Firebase Auth Authorized domains, then sign in again and verify the UID allow-list.
 
-## Endpoint smoke test
+## Optional static-bearer endpoint smoke test
 
 Use a fresh deployment URL and the bearer from your secret manager or current shell. Do not paste a real bearer into a committed script, URL, issue, or chat transcript.
 
@@ -174,15 +185,24 @@ Expected result: HTTP 200 with the MCP tool list. Missing/incorrect bearer must 
 
 For the PWA smoke path, open the deployment, sign in with the allow-listed Google account, confirm bootstrap completes, open Today/Progress/Conference, record one observable session/evidence event, reload, and verify the derived snapshot changes. API calls require a Firebase ID-token bearer; they do not accept the MCP bearer.
 
-## Connect remote MCP to ChatGPT
+## Connect remote MCP to ChatGPT (OAuth)
 
-1. Deploy `/mcp` over HTTPS and complete the smoke test above.
-2. In the ChatGPT client, open Settings → Connectors/Apps and add a custom remote MCP connection (the label can vary by client version).
-3. Enter `https://<deployment-domain>/mcp` as the server URL.
-4. Configure bearer authentication with `KR40_MCP_BEARER_TOKEN`. Do not append the secret to the URL or place it in a tool argument.
-5. Confirm the connection exposes the KR40 tools, then start coaching with `get_learning_snapshot`.
+External deployment actions:
 
-This personal build uses a bearer secret. A durable multi-user remote service should move to standards-based OAuth while preserving the domain tool contracts. If a ChatGPT client only accepts OAuth for remote MCP, do not weaken the endpoint; wait for the OAuth adapter or use a compatible MCP client.
+1. In the production hosting environment, set `KR40_PUBLIC_ORIGIN=https://kr.kyleuy.com` and the intended server-only `KR40_USER_UID`. Keep Firebase Admin values server-only. Do not create or paste an OAuth signing secret, client secret, or access token; OAuth state, opaque authorization codes, access tokens, and rotating refresh tokens are server-managed.
+2. Redeploy, then confirm these HTTPS endpoints return metadata without credentials: `https://kr.kyleuy.com/.well-known/oauth-authorization-server` and `https://kr.kyleuy.com/.well-known/oauth-protected-resource`. `/mcp` remains protected.
+
+ChatGPT connector actions:
+
+1. Open Settings → Connectors/Apps → add a custom remote MCP connection (labels vary by ChatGPT client version).
+2. Enter exactly `https://kr.kyleuy.com/mcp` as the server URL.
+3. Choose `Authentication: OAuth`.
+4. In Advanced authentication, use the public-client/CIMD flow with PKCE. Let ChatGPT provide its client metadata URL (`client_id`) and redirect URI; use `S256` PKCE. Do not enter a client secret, bearer token, or a manually invented redirect URI.
+5. Complete the browser authorization/consent flow, then confirm the connection exposes KR40 tools. Start coaching with `get_learning_snapshot`.
+
+OAuth clients must use exact registered redirect URIs and the server-approved resource. Authorization codes cannot be replayed; refresh tokens rotate and reuse of an old token is rejected. If the connector reports a metadata, redirect, resource, or PKCE error, fix the deployment/client configuration; do not disable these checks.
+
+Static bearer compatibility remains available for non-OAuth MCP clients only when `KR40_MCP_BEARER_TOKEN` is configured. Send it only as `Authorization: Bearer ...`; never append it to the URL or place it in a tool argument. ChatGPT should use OAuth above.
 
 ## Firebase emulators
 
@@ -334,7 +354,7 @@ The learner identity remains editable (`Me`, the Philippines, personal universit
 ## Known limits for production use
 
 - This remains a personal single-learner build guarded by `KR40_USER_UID`; it is not a multi-tenant auth model.
-- Remote MCP uses one bearer secret, not OAuth. Keep the endpoint private to intended clients and rotate the secret if exposed.
+- OAuth is the default remote MCP authentication. Static bearer remains a compatibility path for non-OAuth clients and must stay server-only; rotate it if exposed.
 - No public repair/backfill endpoint exists for arbitrary historical rebuilds; operational repair uses server-side functions and tests.
 - The seed is a Day 1 inventory plus reusable phase/templates, not a complete 40-day lesson authoring system.
 - Offline support covers static shell/reference only. Authenticated writes do not queue offline.

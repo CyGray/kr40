@@ -20,6 +20,7 @@ Use the configured CodeGraph MCP server for structural questions: symbol definit
 - Every write requires idempotency, source, timestamp, and session audit when relevant. Never accept caller-supplied UID, arbitrary Firestore path, or secrets.
 - Client code cannot write evidence, sessions, derived `itemProgress`, `state`, `dailyLogs`, or `idempotency` documents directly; use verified server routes/MCP transactions.
 - Service worker and platform caches must never cache `/mcp`, `/api`, secrets, or authenticated responses. API responses stay `no-store`.
+- Remote MCP OAuth uses authorization-code + S256 PKCE, exact redirect/resource matching, and public CIMD allow-listing. Codes are opaque, short-lived, single-use, and bound to client/redirect/resource/verifier; access tokens stay opaque/server-managed; refresh tokens rotate atomically and reuse is rejected. OAuth metadata and token responses are `no-store`; never log or export OAuth secrets/tokens.
 - Home is mobile-first mission cockpit. Navigation stays Home, Today, Learn, Speak, Progress, Conference.
 - Optimize for useful Korean at IW-FCV, not generic language-app engagement.
 
@@ -35,7 +36,7 @@ Use the configured CodeGraph MCP server for structural questions: symbol definit
 
 ## v1 implementation surface
 
-Six authenticated PWA flow groups exist: bootstrap; workspace/snapshot; session/evidence/review writes; conversation assessment/boss battle; conference context; export. MCP exposes 15 narrow tools, including atomic evidence batching. Google Firebase Auth supplies browser ID tokens; server verifies tokens and derives UID. Firebase Admin uses service-account env values, ADC, or managed Google credentials. See `README.md` for setup, emulator commands, env names, history/export schema, and cache rules.
+Six authenticated PWA flow groups exist: bootstrap; workspace/snapshot; session/evidence/review writes; conversation assessment/boss battle; conference context; export. MCP exposes 15 narrow tools, including atomic evidence batching. Remote MCP uses standards-based OAuth 2.1 authorization code + PKCE (with static bearer compatibility only for non-OAuth clients); Google Firebase Auth supplies browser ID tokens; server verifies tokens and derives UID. Firebase Admin uses service-account env values, ADC, or managed Google credentials. See `README.md` for setup, emulator commands, env names, history/export schema, OAuth connector steps, and cache rules.
 
 ## Safety and scope
 

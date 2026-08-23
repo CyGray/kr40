@@ -12,6 +12,7 @@ const offlineReferenceHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  transpilePackages: ["firebase-admin", "jwks-rsa", "jose"],
   turbopack: {
     root: process.cwd(),
   },

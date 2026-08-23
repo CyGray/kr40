@@ -13,17 +13,17 @@ function restoreEnv(name: string, previous: string | undefined): void {
   else process.env[name] = previous;
 }
 
-test("MCP bearer auth fails closed and binds only server-owned UID", () => {
+test("MCP bearer auth fails closed and binds only server-owned UID", async () => {
   const previousToken = process.env.KR40_MCP_BEARER_TOKEN;
   const previousUid = process.env.KR40_USER_UID;
   delete process.env.KR40_MCP_BEARER_TOKEN;
   delete process.env.KR40_USER_UID;
   try {
-    assert.equal(verifyMcpBearerToken(new Request("http://localhost/mcp"), "secret"), undefined);
+    assert.equal(await verifyMcpBearerToken(new Request("http://localhost/mcp"), "secret"), undefined);
 
     process.env.KR40_MCP_BEARER_TOKEN = "secret-token";
     process.env.KR40_USER_UID = "mcp-auth-owner";
-    const authInfo = verifyMcpBearerToken(
+    const authInfo = await verifyMcpBearerToken(
       new Request("http://localhost/mcp", {
         headers: { authorization: "Bearer attacker-token", "x-kr40-uid": "other-user" },
       }),
@@ -32,24 +32,21 @@ test("MCP bearer auth fails closed and binds only server-owned UID", () => {
     assert.equal(authInfo?.clientId, "kr40-mcp-client");
     assert.deepEqual(authInfo?.extra, { uid: "mcp-auth-owner" });
     assert.equal(getMcpUserUid(), "mcp-auth-owner");
-    assert.equal(
-      verifyMcpBearerToken(new Request("http://localhost/mcp"), "wrong-token"),
-      undefined,
-    );
+    assert.equal(await verifyMcpBearerToken(new Request("http://localhost/mcp"), "wrong-token"), undefined);
   } finally {
     restoreEnv("KR40_MCP_BEARER_TOKEN", previousToken);
     restoreEnv("KR40_USER_UID", previousUid);
   }
 });
 
-test("invalid server UID rejects MCP auth instead of selecting a caller path", () => {
+test("invalid server UID rejects MCP auth instead of selecting a caller path", async () => {
   const previousToken = process.env.KR40_MCP_BEARER_TOKEN;
   const previousUid = process.env.KR40_USER_UID;
   process.env.KR40_MCP_BEARER_TOKEN = "secret-token";
   process.env.KR40_USER_UID = "users/other-user";
   try {
-    assert.throws(
-      () => verifyMcpBearerToken(new Request("http://localhost/mcp"), "secret-token"),
+    await assert.rejects(
+      verifyMcpBearerToken(new Request("http://localhost/mcp"), "secret-token"),
       /Invalid KR40 user UID/,
     );
   } finally {
