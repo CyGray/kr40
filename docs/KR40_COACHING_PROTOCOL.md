@@ -4,16 +4,20 @@ KR40 is a focused 40-day IW-FCV coaching system. Firestore durable records
 are shared by the PWA and MCP; the mobile app and ChatGPT must not maintain
 separate learner memories.
 
+**Contract status:** Current mature 18-tool MCP contract after the August 23,
+2026 persistence/coaching-completeness pass.
+
 ## Mission-day semantics
 
 KR40 carries two deliberately different clocks in every current snapshot:
 
-- `mission.plannedCalendarDay` is the immutable calendar milestone: Aug. 22,
-  2026 is planned Day 1 and Sep. 30 is planned Day 40.
-- `day` and `mission.actualStudyDay` are the active-study-day ordinal. They
-  count unique mission-local dates with non-baseline practice. A first real
-  study burst on Aug. 23 is therefore actual Day 1 while the calendar is Day
-  2.
+- `plannedCalendarDay` (also `mission.plannedCalendarDay` in a snapshot) is
+  immutable calendar milestone: Aug. 22, 2026 is planned Day 1 and Sep. 30 is
+  planned Day 40.
+- `actualStudyDay` (`day` and `mission.actualStudyDay` in a snapshot) is
+  active-study-day ordinal. It counts unique mission-local dates with
+  non-baseline practice. A first real study burst on Aug. 23 is therefore
+  actual Day 1 while calendar is Day 2.
 - A completed `baseline` assessment is `mission.baselineStatus: "recorded"`
   and Day 0. It is intentionally excluded from the study-day count.
 - `daysRemaining` remains calendar-correct through Sep. 30. Missing calendar
@@ -90,13 +94,15 @@ absent. It writes no evidence, session, mastery, readiness, or skill score.
 
 ```text
 get_learning_snapshot
-→ get_due_items / search_language_items when needed
-→ upsert_language_items for genuinely new, mission-relevant language
+→ inspect activeCheckpoint / nextResumableAction
+→ get_due_items and/or search_language_items
+→ upsert_language_items only when mission language is genuinely missing
 → record encounter / recognition / recall / production evidence by item ID
-→ record_learning_session when the burst duration is actually known
-→ complete_daily_activity only for a completed plan activity whose minutes are separate or unavailable
-→ save_learning_note checkpoint if interrupted
-→ get_learning_snapshot to confirm the next resumable action
+→ use record_evidence_batch when one turn yields several observations
+→ finalize known micro-session duration using record_learning_session
+→ complete_daily_activity only when completion is known independently of duration
+→ save_learning_note for bounded checkpoint/coaching state when interrupted
+→ get_learning_snapshot again when useful
 ```
 
 Do not call a direct score, mastery, readiness, skill, due-date, UID, or

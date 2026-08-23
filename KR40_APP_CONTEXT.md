@@ -1,7 +1,7 @@
 # KR40 App + MCP Context
 ## Persistent Project Source for Future ChatGPT Sessions
 
-**Status:** Canonical product/architecture context  
+**Status:** Canonical product/architecture context; current mature MCP contract after the August 23, 2026 persistence/coaching-completeness pass
 **Product:** KR40  
 **Purpose:** Personal 40-day Korean learning dashboard and adaptive learning state for IW-FCV 2026  
 **Primary user:** Kyle  
@@ -76,6 +76,30 @@ Instead ChatGPT should record observable evidence such as:
 - English escapes
 
 The scoring engine turns this evidence into derived state.
+
+## Mission-day dual clock
+
+Current snapshots and plans expose two distinct clocks. Keep both; never
+silently renumber historical learning records.
+
+- `plannedCalendarDay` is immutable calendar/milestone position: Aug. 22,
+  2026 is planned Day 1 and Sep. 30 is planned Day 40.
+- `actualStudyDay` is ordinal of unique non-baseline study dates. In a
+  snapshot it is also exposed as `day` and `mission.actualStudyDay`.
+- Day 0 is a separately represented completed baseline
+  (`baselineStatus: "recorded"`); it does not consume actual Study Day 1.
+
+For example, on `2026-08-23`, this state is valid:
+
+```text
+mission.baselineStatus = recorded
+day / mission.actualStudyDay = 1
+plannedCalendarDay = 2
+```
+
+`daysRemaining` remains calendar-correct. Missed days create no workload debt;
+the next plan continues from actual study history rather than dumping skipped
+work into one catch-up day.
 
 ---
 
@@ -706,13 +730,17 @@ Keep tool semantics narrow and domain-specific.
 
 # 20. Core MCP Read Tools
 
-Target mature read surface:
+**Contract status:** Current mature 18-tool MCP contract after the August 23,
+2026 persistence/coaching-completeness pass. Earlier revisions named
+`get_weakest_areas` and singular `upsert_language_item`; those names are
+historical, not compatibility targets.
+
+Current mature read surface (9):
 
 ```text
 get_learning_snapshot
 get_today_plan
 get_skill_breakdown
-get_weakest_areas
 get_due_items
 get_item_progress
 search_language_items
@@ -720,6 +748,11 @@ get_recent_sessions
 get_milestone_progress
 get_conference_context
 ```
+
+`get_weakest_areas` is intentionally deprecated/removed. `get_learning_snapshot`
+and `get_skill_breakdown` already return bounded evidence-derived weakest areas;
+a separate tool would duplicate that information and expand the MCP surface.
+Future agents must not flag its absence as missing functionality.
 
 The most important one is:
 
@@ -768,22 +801,35 @@ Example:
 }
 ```
 
+Interpret every score alongside confidence. An unmeasured skill remains
+`null`/unknown with zero confidence; it is not a measured zero or mastery.
+
 ---
 
-# 21. Core MCP Write Tools
+# 21. Core MCP Write / Evidence Tools
 
-Target mature write surface:
+Current mature write/evidence surface (9):
 
 ```text
 record_learning_session
 record_evidence
+record_evidence_batch
 record_review_results
 record_conversation_assessment
-upsert_language_item
+record_boss_battle
+upsert_language_items
 complete_daily_activity
 save_learning_note
-record_boss_battle
 ```
+
+`upsert_language_items` supersedes singular `upsert_language_item`. Its bounded,
+idempotent batch shape matches coaching turns that introduce several compact
+mission-language items.
+
+`record_evidence_batch` is canonical when one coaching turn yields several
+observable events. It validates all item IDs first, commits the bounded batch
+atomically, and rebuilds projections once. It preserves—rather than weakens—the
+append-first evidence architecture.
 
 Avoid tools like:
 
@@ -797,7 +843,7 @@ Those violate the evidence-first architecture.
 
 ---
 
-# 22. MCP Write Requirements
+# 22. MCP Write Requirements and Coaching Loop
 
 Every MCP write should carry or derive:
 
@@ -811,6 +857,25 @@ idempotencyKey
 Idempotency is important because tool/network retries can duplicate writes.
 
 AI writes should be auditable.
+
+Preferred ChatGPT MCP loop:
+
+```text
+get_learning_snapshot
+→ inspect activeCheckpoint / nextResumableAction
+→ get_due_items and/or search_language_items
+→ upsert_language_items only when mission language is genuinely missing
+→ record encounter / recognition / recall / production evidence by item ID
+→ use record_evidence_batch when one turn yields several observations
+→ finalize known micro-session duration using record_learning_session
+→ complete_daily_activity only when completion is known independently of duration
+→ save_learning_note for bounded checkpoint/coaching state when interrupted
+→ get_learning_snapshot again when useful
+```
+
+Evidence remains append-first. Notes and activity completion never set mastery,
+readiness, skill scores, due state, or item progress directly. No arbitrary
+Firestore CRUD, UID/path setters, or direct mastery/readiness/skill setters exist.
 
 ---
 

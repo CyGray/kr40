@@ -343,6 +343,10 @@ Each collection entry is `{ "id": "...", "data": { ... } }`. Default maximums ar
 
 ## MCP tools
 
+**Contract status:** Current mature 18-tool MCP surface after the August 23,
+2026 persistence/coaching-completeness pass. `get_weakest_areas` and singular
+`upsert_language_item` are historical names, not compatibility targets.
+
 `POST /mcp` exposes these 18 narrow tools. Reads are server-scoped and derived; writes are validated, auditable, idempotent, and never direct score setters. `get_due_items` is current-only by contract: omit `asOf`; historical due queues are not accepted. Model-facing readiness and skill values are nullable: unknown values are `null`, never a measured zero.
 
 | Tool | Use | Boundary |
