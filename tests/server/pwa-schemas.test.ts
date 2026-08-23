@@ -104,6 +104,16 @@ test("PWA coach write schemas require idempotency and omit caller timestamp/sour
     ...assessmentPayload,
     completedAt: "2026-08-21T02:00:00.000Z",
   }).success, false);
+  assert.equal(pwaConversationAssessmentSchema.safeParse({
+    idempotencyKey: "pwa-baseline-marker-001",
+    type: "baseline",
+    scores: {},
+  }).success, true);
+  assert.equal(pwaConversationAssessmentSchema.safeParse({
+    idempotencyKey: "pwa-unscored-conversation-001",
+    type: "guided_conversation",
+    scores: {},
+  }).success, false);
 });
 
 test("conference context schema only accepts bounded patches", () => {

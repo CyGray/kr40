@@ -120,6 +120,76 @@ export const searchLanguageItemsSchema = z
   })
   .strict();
 
+/** Compact mission catalog writes only; callers never choose item ids or paths. */
+const languageItemUpsertSchema = z
+  .object({
+    type: learningItemTypeSchema,
+    korean: z.string().trim().min(1).max(200),
+    english: z.string().trim().min(1).max(400),
+    aliases: z.array(z.string().trim().min(1).max(120)).max(12).optional(),
+    tags: z.array(z.string().trim().min(1).max(60)).min(1).max(20),
+    difficulty: z.number().min(0).max(1),
+    importance: z.number().min(0).max(1),
+    conferenceRelevance: z.number().min(0).max(1),
+  })
+  .strict();
+
+export const upsertLanguageItemsSchema = z
+  .object({
+    idempotencyKey: BATCH_ID,
+    items: z.array(languageItemUpsertSchema).min(1).max(20),
+  })
+  .strict();
+
+const checkpointDetailsSchema = z
+  .object({
+    activity: z.string().trim().min(1).max(160),
+    introducedItemIds: z.array(DOCUMENT_ID).max(20).optional(),
+    pendingItemIds: z.array(DOCUMENT_ID).max(20).optional(),
+    nextAction: z.string().trim().min(1).max(700),
+    sessionId: DOCUMENT_ID.optional(),
+    status: z.enum(["active", "completed"]).optional(),
+  })
+  .strict();
+
+/** Bounded coaching memory, not a diary and never a mastery input. */
+export const saveLearningNoteSchema = z
+  .object({
+    idempotencyKey: BATCH_ID,
+    noteId: DOCUMENT_ID.optional(),
+    category: z.enum(["checkpoint", "coaching_observation", "study_constraint", "unresolved_issue"]),
+    text: z.string().trim().min(1).max(1_200).optional(),
+    checkpoint: checkpointDetailsSchema.optional(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.category === "checkpoint" && !value.checkpoint) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["checkpoint"], message: "Checkpoint details are required" });
+    }
+    if (value.category !== "checkpoint" && !value.text) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["text"], message: "Note text is required" });
+    }
+    if (value.category !== "checkpoint" && value.checkpoint) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["checkpoint"], message: "Checkpoint only applies to checkpoint notes" });
+    }
+  });
+
+export const completeDailyActivitySchema = z
+  .object({
+    idempotencyKey: BATCH_ID,
+    activityId: z.string()
+      // `day1-output` is a preserved Day 1 seed ID; all new plan IDs use
+      // `day-01-output`. The server canonicalizes the two spellings.
+      .regex(/^(?:day-\d{2}|day\d{1,2})-(input|study|output|fluency)$/)
+      .refine((value) => {
+        const match = /^(?:day-(\d{2})|day(\d{1,2}))-(input|study|output|fluency)$/.exec(value);
+        const day = Number(match?.[1] ?? match?.[2]);
+        return day >= 1 && day <= 40;
+      }, "Activity day must be between 1 and 40"),
+    sessionId: DOCUMENT_ID.optional(),
+  })
+  .strict();
+
 export const getRecentSessionsSchema = z
   .object({
     limit: z.number().int().min(1).max(100).optional(),
@@ -253,8 +323,7 @@ const assessmentScoresSchema = z
     repairAbility: z.number().min(0).max(100).optional(),
     initiative: z.number().min(0).max(100).optional(),
   })
-  .strict()
-  .refine((value) => Object.values(value).some((score) => score !== undefined), "At least one assessment score required");
+  .strict();
 
 const assessmentMetricsSchema = z
   .object({
@@ -295,7 +364,16 @@ const assessmentObservationToolSchema = z
     metrics: assessmentMetricsSchema.optional(),
     notes: z.string().max(2_000).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((value, context) => {
+    if (value.type !== "baseline" && !Object.values(value.scores).some((score) => score !== undefined)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["scores"],
+        message: "At least one assessment score is required outside a score-free baseline marker",
+      });
+    }
+  });
 
 export const recordConversationAssessmentSchema = assessmentObservationToolSchema;
 export const recordBossBattleSchema = assessmentObservationToolSchema;
@@ -305,6 +383,9 @@ export type GetTodayPlanInput = z.infer<typeof getTodayPlanSchema>;
 export type GetDueItemsInput = z.infer<typeof getDueItemsSchema>;
 export type GetItemProgressInput = z.infer<typeof getItemProgressSchema>;
 export type SearchLanguageItemsInput = z.infer<typeof searchLanguageItemsSchema>;
+export type UpsertLanguageItemsInput = z.input<typeof upsertLanguageItemsSchema>;
+export type SaveLearningNoteInput = z.input<typeof saveLearningNoteSchema>;
+export type CompleteDailyActivityInput = z.input<typeof completeDailyActivitySchema>;
 export type GetRecentSessionsInput = z.infer<typeof getRecentSessionsSchema>;
 export type GetSkillBreakdownInput = z.infer<typeof getSkillBreakdownSchema>;
 export type GetMilestoneProgressInput = z.infer<typeof getMilestoneProgressSchema>;

@@ -61,6 +61,18 @@ service cloud.firestore {
         allow write: if false;
       }
 
+      // Coaching checkpoints/constraints and explicit activity completion are
+      // server-owned operational learning context, never direct score inputs.
+      match /coachingNotes/{noteId} {
+        allow read: if ownUser(uid);
+        allow write: if false;
+      }
+
+      match /activityCompletions/{completionId} {
+        allow read: if ownUser(uid);
+        allow write: if false;
+      }
+
       // Derived/cache documents are server-owned. Browser may inspect only its
       // own projection; it cannot forge, append, update, or delete state.
       match /dailyLogs/{date} {

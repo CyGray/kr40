@@ -169,6 +169,8 @@ export interface LearningItem {
   type: LearningItemType;
   korean: string;
   english: string;
+  /** Search-only Korean/English variants; never a second mastery record. */
+  aliases?: string[];
   tags: string[];
   /** Relative item difficulty. Domain consumers should normalize to [0, 1]. */
   difficulty: UnitInterval;

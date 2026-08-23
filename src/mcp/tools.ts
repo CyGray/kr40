@@ -24,6 +24,11 @@ import type {
   ReviewResultsInput,
 } from "../lib/firebase/coach-repository";
 import type { getLearningSnapshot as getCoachLearningSnapshot } from "../lib/firebase/coach-repository";
+import type { upsertLanguageItems as upsertLanguageItemsRepository } from "../lib/firebase/language-items";
+import type {
+  completeDailyActivity as completeDailyActivityRepository,
+  saveLearningNote as saveLearningNoteRepository,
+} from "../lib/firebase/coaching-state";
 import { getMcpUserUid } from "../server/mcp-auth";
 import { isRetryIntegrityConflict, isRetryIntegrityInput } from "../server/retry-integrity";
 import {
@@ -47,6 +52,9 @@ import {
   recordLearningSessionSchema,
   recordReviewResultsSchema,
   searchLanguageItemsSchema,
+  upsertLanguageItemsSchema,
+  completeDailyActivitySchema,
+  saveLearningNoteSchema,
   type GetConferenceContextInput,
   type GetDueItemsInput,
   type GetItemProgressInput,
@@ -62,6 +70,9 @@ import {
   type RecordLearningSessionInput,
   type RecordReviewResultsInput,
   type SearchLanguageItemsInput,
+  type UpsertLanguageItemsInput,
+  type CompleteDailyActivityInput,
+  type SaveLearningNoteInput,
 } from "./schemas";
 
 // Lower repositories hash timestamp for single writes. Keep first server
@@ -81,6 +92,9 @@ export type McpToolDependencies = {
   getDueItems: typeof getDueItems;
   getItemProgress: typeof getItemProgress;
   searchLanguageItems: typeof searchLanguageItems;
+  upsertLanguageItems: typeof upsertLanguageItemsRepository;
+  completeDailyActivity: typeof completeDailyActivityRepository;
+  saveLearningNote: typeof saveLearningNoteRepository;
   getRecentSessions: typeof getRecentSessions;
   getSkillBreakdown: typeof getSkillBreakdown;
   getMilestoneProgress: typeof getMilestoneProgress;
@@ -107,6 +121,12 @@ const defaultDependencies: McpToolDependencies = {
     import("../lib/firebase/coach-repository").then(({ getItemProgress: fn }) => fn(...args)),
   searchLanguageItems: (...args: Parameters<typeof searchLanguageItems>) =>
     import("../lib/firebase/coach-repository").then(({ searchLanguageItems: fn }) => fn(...args)),
+  upsertLanguageItems: (...args: Parameters<typeof upsertLanguageItemsRepository>) =>
+    import("../lib/firebase/language-items").then(({ upsertLanguageItems: fn }) => fn(...args)),
+  completeDailyActivity: (...args: Parameters<typeof completeDailyActivityRepository>) =>
+    import("../lib/firebase/coaching-state").then(({ completeDailyActivity: fn }) => fn(...args)),
+  saveLearningNote: (...args: Parameters<typeof saveLearningNoteRepository>) =>
+    import("../lib/firebase/coaching-state").then(({ saveLearningNote: fn }) => fn(...args)),
   getRecentSessions: (...args: Parameters<typeof getRecentSessions>) =>
     import("../lib/firebase/coach-repository").then(({ getRecentSessions: fn }) => fn(...args)),
   getSkillBreakdown: (...args: Parameters<typeof getSkillBreakdown>) =>
@@ -258,6 +278,53 @@ export async function runSearchLanguageItems(
       input.tag,
       input.limit,
     ));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runUpsertLanguageItems(
+  args: UpsertLanguageItemsInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = upsertLanguageItemsSchema.parse(args);
+    return jsonResult(await dependencies.upsertLanguageItems(getMcpUserUid(), {
+      ...input,
+      source: "chatgpt_mcp",
+    }));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runCompleteDailyActivity(
+  args: CompleteDailyActivityInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = completeDailyActivitySchema.parse(args);
+    return jsonResult(await dependencies.completeDailyActivity(getMcpUserUid(), {
+      ...input,
+      source: "chatgpt_mcp",
+      timestamp: serverReceiptTimestamp("complete-activity", input.idempotencyKey),
+    }));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runSaveLearningNote(
+  args: SaveLearningNoteInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = saveLearningNoteSchema.parse(args);
+    return jsonResult(await dependencies.saveLearningNote(getMcpUserUid(), {
+      ...input,
+      source: "chatgpt_mcp",
+      timestamp: serverReceiptTimestamp("learning-note", input.idempotencyKey),
+    }));
   } catch (error) {
     return errorResult(error);
   }

@@ -15,10 +15,10 @@ import {
   curriculumTemplateForDay,
 } from "../../src/data/kr40-seed";
 
-test("Day 1 seed is modest, typed, and Hangul-first", () => {
-  assert.equal(KR40_DAY1_SEED_VERSION, "day1-v1");
+test("foundation seed is compact, typed, and Hangul-first", () => {
+  assert.equal(KR40_DAY1_SEED_VERSION, "foundation-v2");
   assert.ok(DAY1_LANGUAGE_ITEMS.length >= 12);
-  assert.ok(DAY1_LANGUAGE_ITEMS.length < 60);
+  assert.ok(DAY1_LANGUAGE_ITEMS.length < 115);
   assert.deepEqual(
     new Set(DAY1_LANGUAGE_ITEMS.map((item) => item.type)),
     new Set(["lexeme", "chunk", "grammar"]),
@@ -41,6 +41,71 @@ test("Day 1 seed is modest, typed, and Hangul-first", () => {
   ]) {
     assert.ok(canonicalKorean.has(korean), `missing canonical Day 1 item: ${korean}`);
   }
+});
+
+test("foundation seed covers the already coached Day 0/Day 1 language without becoming a dictionary", () => {
+  const items = new Map(DAY1_LANGUAGE_ITEMS.map((item) => [item.korean, item]));
+  for (const korean of [
+    "안녕하세요",
+    "저",
+    "학생",
+    "필리핀",
+    "사람",
+    "필리핀 사람입니다",
+    "한국어",
+    "일본",
+    "일본어",
+    "컴퓨터공학",
+    "컴퓨터 비전",
+    "인공지능",
+    "공부하다",
+    "알다",
+    "모르다",
+    "일하다",
+    "있어요 / 없어요",
+    "시간",
+    "친구",
+    "조금",
+    "잘",
+    "왜",
+    "전공",
+    "전공하다",
+    "관심",
+    "관심이 있어요",
+    "그리고",
+    "잘 모르겠어요.",
+    "다시 말씀해 주세요.",
+    "천천히 말씀해 주세요.",
+    "무슨 뜻이에요?",
+    "명사 + 입니다",
+    "동사/형용사 해요체",
+    "은/는",
+    "이/가",
+    "을/를",
+    "에",
+    "도",
+    "와/과",
+    "-지만",
+    "명사 연결",
+    "저는 학생입니다.",
+    "저는 필리핀 사람입니다.",
+    "한국어를 공부해요.",
+    "한국어도 공부해요.",
+    "일본어도 공부해요.",
+    "한국어를 조금 알아요.",
+    "한국어를 잘 몰라요.",
+    "왜 한국어를 공부해요?",
+    "시간이 있어요.",
+    "시간이 없어요.",
+    "친구가 있어요.",
+    "컴퓨터공학을 전공해요.",
+    "인공지능에 관심이 있어요.",
+    "컴퓨터 비전에 관심이 있어요.",
+  ]) {
+    assert.ok(items.has(korean), `missing coached foundation item: ${korean}`);
+  }
+  assert.deepEqual(items.get("공부하다")?.aliases, ["공부", "공부해요"]);
+  assert.deepEqual(items.get("전공하다")?.aliases, ["전공해요"]);
 });
 
 test("Day 1 content keeps canonical IDs while covering respectful conference repair", () => {

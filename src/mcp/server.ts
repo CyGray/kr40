@@ -16,6 +16,9 @@ import {
   recordLearningSessionToolSchema,
   recordReviewResultsSchema,
   searchLanguageItemsSchema,
+  upsertLanguageItemsSchema,
+  completeDailyActivitySchema,
+  saveLearningNoteSchema,
 } from "./schemas";
 import {
   runGetConferenceContext,
@@ -33,6 +36,9 @@ import {
   runRecordLearningSession,
   runRecordReviewResults,
   runSearchLanguageItems,
+  runUpsertLanguageItems,
+  runCompleteDailyActivity,
+  runSaveLearningNote,
 } from "./tools";
 
 export function registerMcpTools(server: McpServer): void {
@@ -145,6 +151,39 @@ export function registerMcpTools(server: McpServer): void {
   );
 
   server.registerTool(
+    "upsert_language_items",
+    {
+      title: "Upsert KR40 mission language items",
+      description: "Use before recording item-bound evidence when a compact, mission-relevant Korean lexeme, chunk, or grammar item is missing. Create/enrich up to 20 canonical items with server-generated stable IDs; retries are idempotent and aliases make useful Korean/English search resilient. Do not use for arbitrary Firestore content, direct mastery, or generic dictionary management.",
+      inputSchema: upsertLanguageItemsSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (args) => runUpsertLanguageItems(args),
+  );
+
+  server.registerTool(
+    "complete_daily_activity",
+    {
+      title: "Complete a KR40 daily activity",
+      description: "Use only when Kyle completed a named current-plan Four-Strands activity but duration is unavailable or already recorded separately. This stores completion as a retry-safe fact and never invents minutes, mastery, readiness, or skill scores.",
+      inputSchema: completeDailyActivitySchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (args) => runCompleteDailyActivity(args),
+  );
+
+  server.registerTool(
+    "save_learning_note",
+    {
+      title: "Save a KR40 coaching checkpoint or bounded note",
+      description: "Use when a coaching turn pauses or yields a durable coaching observation, temporary constraint, or unresolved issue. Checkpoints carry the exact next action and introduced/pending item IDs; notes never alter evidence, mastery, readiness, or skill scores. Retry with the same idempotency key is safe.",
+      inputSchema: saveLearningNoteSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (args) => runSaveLearningNote(args),
+  );
+
+  server.registerTool(
     "get_recent_sessions",
     {
       title: "Get recent KR40 sessions",
@@ -203,7 +242,7 @@ export function registerMcpTools(server: McpServer): void {
     "record_conversation_assessment",
     {
       title: "Record KR40 conversation assessment",
-      description: "Use after one coached conversation to store rubric observations and matching evidence/session metrics; writes are evidence-first, idempotent, and safe to resume after an interrupted attempt. Do not use to assign mastery, readiness, or skill scores; only observable rubric evidence is accepted.",
+      description: "Use after one coached conversation to store rubric observations and matching evidence/session metrics; writes are evidence-first, idempotent, and safe to resume after an interrupted attempt. A score-free `baseline` call is allowed only to record Day 0 completion and creates no evidence or derived score. Do not use to assign mastery, readiness, or skill scores.",
       inputSchema: recordConversationAssessmentSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },

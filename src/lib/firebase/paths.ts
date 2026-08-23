@@ -87,6 +87,14 @@ export function languageItemPath(uid: string, itemId: string): string {
   return `${userPath(uid)}/languageItems/${assertDocumentId(itemId, "item ID")}`;
 }
 
+export function coachingNotePath(uid: string, noteId: string): string {
+  return `${userPath(uid)}/coachingNotes/${assertDocumentId(noteId, "note ID")}`;
+}
+
+export function activityCompletionPath(uid: string, completionId: string): string {
+  return `${userPath(uid)}/activityCompletions/${assertDocumentId(completionId, "activity completion ID")}`;
+}
+
 export function idempotencyPath(uid: string, key: string): string {
   return `${userPath(uid)}/idempotency/${assertDocumentId(key, "idempotency key")}`;
 }
@@ -133,6 +141,14 @@ export function languageItemRef(db: Firestore, uid: string, itemId: string): Doc
   return db.doc(languageItemPath(uid, itemId));
 }
 
+export function coachingNoteRef(db: Firestore, uid: string, noteId: string): DocumentReference {
+  return db.doc(coachingNotePath(uid, noteId));
+}
+
+export function activityCompletionRef(db: Firestore, uid: string, completionId: string): DocumentReference {
+  return db.doc(activityCompletionPath(uid, completionId));
+}
+
 export function idempotencyRef(db: Firestore, uid: string, key: string): DocumentReference {
   return db.doc(idempotencyPath(uid, key));
 }
@@ -140,7 +156,7 @@ export function idempotencyRef(db: Firestore, uid: string, key: string): Documen
 export function userCollection<T = Record<string, unknown>>(
   db: Firestore,
   uid: string,
-  collectionName: "languageItems" | "evidence" | "itemProgress" | "sessions" | "dailyLogs" | "checkpoints" | "assessments" | "scenarios" | "curriculum",
+  collectionName: "languageItems" | "evidence" | "itemProgress" | "sessions" | "dailyLogs" | "checkpoints" | "assessments" | "scenarios" | "curriculum" | "coachingNotes" | "activityCompletions",
 ): CollectionReference<T> {
   return db.collection(`${userPath(uid)}/${collectionName}`) as CollectionReference<T>;
 }

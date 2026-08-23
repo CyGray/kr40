@@ -46,10 +46,12 @@ import {
   progressFromFirestore,
   progressToFirestore,
 } from "./progress";
+import { normalizeLanguageSearch } from "./language-items";
 import { applyEvidenceToProgress, evidenceResultForType } from "../../domain/mastery";
 import { scheduleInitialReview } from "../../domain/review";
 import {
   getLearningSnapshot as getRepositoryLearningSnapshot,
+  getLearnerMissionDayModel,
   rebuildLearnerSummary,
   rebuildDerivedState,
   recordEvidence,
@@ -70,6 +72,11 @@ import {
   type SkillHistoryBySkill,
   type SkillHistoryPoint,
 } from "./checkpoints";
+import {
+  getCompletedActivityIds,
+  getRelevantLearningNotes,
+  type LearningNoteView,
+} from "./coaching-state";
 
 type DailyLearnerCheckpoint = Awaited<ReturnType<typeof getDailyCheckpointHistory>>[number];
 
@@ -87,7 +94,7 @@ export type CoachWriteSource = "pwa" | "chatgpt_mcp" | "assessment";
 
 export type CoachLanguageItem = Pick<
   LearningItem,
-  "id" | "type" | "korean" | "english" | "tags" | "difficulty" | "importance" | "conferenceRelevance"
+  "id" | "type" | "korean" | "english" | "aliases" | "tags" | "difficulty" | "importance" | "conferenceRelevance"
 > & { notes?: string };
 
 export type CoachProgress = Pick<
@@ -352,6 +359,11 @@ export type LearnerWorkspace = {
   history: CoachHistoryPoint[];
   readinessHistory: ReadinessHistoryPoint[];
   skillHistory: SkillHistoryBySkill;
+  coaching: {
+    activeCheckpoint: LearningNoteView | null;
+    notes: LearningNoteView[];
+    completedActivityIds: string[];
+  };
 };
 
 type RecordLike = Record<string, unknown>;
@@ -466,6 +478,7 @@ function itemView(id: string, value: RecordLike | undefined): CoachLanguageItem 
     type: item.type,
     korean: item.korean,
     english: item.english,
+    ...(item.aliases?.length ? { aliases: item.aliases.slice(0, 12) } : {}),
     tags: item.tags.slice(0, 50),
     difficulty: boundedNumber(item.difficulty, 0, 1),
     importance: boundedNumber(item.importance, 0, 1),
@@ -643,16 +656,6 @@ async function assertEvidenceBatchItemsExist(
   if (itemIds.length === 0) return;
   const snapshots = await Promise.all(itemIds.map((itemId) => languageItemRef(firestore, uid, itemId).get()));
   if (snapshots.some((snapshot) => !snapshot.exists)) throw new Error("Invalid itemId: learning item not found");
-}
-
-async function assertEvidenceBatchSessionsExist(
-  firestore: Firestore,
-  uid: string,
-  sessionIds: readonly string[],
-): Promise<void> {
-  if (sessionIds.length === 0) return;
-  const snapshots = await Promise.all(sessionIds.map((sessionId) => sessionRef(firestore, uid, sessionId).get()));
-  if (snapshots.some((snapshot) => !snapshot.exists)) throw new Error("Invalid sessionId: learning session not found");
 }
 
 function progressForBatchFirestore(progress: ItemProgress): RecordLike {
@@ -985,7 +988,7 @@ export async function searchLanguageItems(
   db?: Firestore,
 ): Promise<{ query: string; count: number; items: Array<CoachItem & { itemId: string }> }> {
   const safeUid = assertUserUid(uid);
-  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const normalizedQuery = normalizeLanguageSearch(query.trim());
   if (!normalizedQuery || normalizedQuery.length > 200) throw new Error("Invalid query");
   const normalizedTag = tag?.trim().toLocaleLowerCase();
   if (normalizedTag && normalizedTag.length > 100) throw new Error("Invalid tag");
@@ -1000,7 +1003,9 @@ export async function searchLanguageItems(
     .map((snapshot) => ({ id: snapshot.id, data: serialized(snapshot.data()) as RecordLike }))
     .filter(({ id, data }) => {
       const item = itemView(id, data);
-      const haystack = `${item.korean}\n${item.english}\n${item.tags.join("\n")}`.toLocaleLowerCase();
+      const haystack = [item.korean, item.english, ...(item.aliases ?? []), ...item.tags]
+        .map(normalizeLanguageSearch)
+        .join("\n");
       return (!type || item.type === type) && (!normalizedTag || item.tags.some((value) => value.toLocaleLowerCase() === normalizedTag)) && haystack.includes(normalizedQuery);
     })
     .sort((left, right) => left.id.localeCompare(right.id))
@@ -1081,9 +1086,10 @@ export async function getMilestoneProgress(
 ): Promise<MilestoneProgress> {
   const safeUid = assertUserUid(uid);
   const timestamp = assertNotFutureCutoff(requiredIso(asOf, "asOf"));
-  const currentDay = missionDayAt(timestamp);
   const cutoff = Date.parse(timestamp);
   const firestore = db ?? getFirebaseAdminDb();
+  const mission = await getLearnerMissionDayModel(safeUid, timestamp, firestore);
+  const currentDay = mission.actualStudyDay;
   const snapshots = await userCollection(firestore, safeUid, "assessments").get();
   const assessments = snapshots.docs
     .map((snapshot) => assessmentView(snapshot.id, serialized(snapshot.data()) as RecordLike))
@@ -1564,7 +1570,7 @@ export async function getLearnerWorkspace(
   // Historical summaries are transient projections. Current itemProgress rows
   // are deliberately not joined into the compact historical surface.
   const targetItemIds = historical ? [] : workspaceTargetItemIds(snapshot);
-  const [itemSnapshots, progressSnapshots, dueProgress, targetItemSnapshots, targetProgressSnapshots, scenarios, sessions, assessments, contextSnapshot, checkpointHistory] = await Promise.all([
+  const [itemSnapshots, progressSnapshots, dueProgress, targetItemSnapshots, targetProgressSnapshots, scenarios, sessions, assessments, contextSnapshot, checkpointHistory, coachingNotes, completedActivityIds] = await Promise.all([
     userCollection(firestore, safeUid, "languageItems")
       .orderBy(FieldPath.documentId())
       .limit(MAX_WORKSPACE_ITEMS)
@@ -1583,6 +1589,10 @@ export async function getLearnerWorkspace(
     readWorkspaceAssessments(firestore, safeUid, asOf),
     readConferenceContextSnapshot(firestore, safeUid),
     getDailyCheckpointHistory(safeUid, { endDate: safeDate, days: MAX_WORKSPACE_HISTORY_DAYS }, firestore),
+    historical
+      ? Promise.resolve({ activeCheckpoint: null, notes: [] as LearningNoteView[] })
+      : getRelevantLearningNotes(safeUid, firestore),
+    historical ? Promise.resolve([] as string[]) : getCompletedActivityIds(safeUid, safeDate, firestore),
   ]);
   const progressData = new Map<string, RecordLike>(
     progressSnapshots.docs.map((document) => [document.id, serialized(document.data()) as RecordLike]),
@@ -1625,6 +1635,11 @@ export async function getLearnerWorkspace(
     history,
     readinessHistory: readinessHistoryFromCheckpoints(checkpointHistory),
     skillHistory: skillHistoryFromCheckpoints(checkpointHistory),
+    coaching: {
+      activeCheckpoint: coachingNotes.activeCheckpoint,
+      notes: coachingNotes.notes,
+      completedActivityIds,
+    },
     conferenceContext: {
       source: contextSnapshot.exists ? "firestore" : "empty",
       context: conferenceContextView(contextSnapshot.exists ? serialized(contextSnapshot.data() ?? {}) as RecordLike : undefined),
@@ -1742,10 +1757,15 @@ function compactSkillState(
   }));
 }
 
-function compactTodayPlan(snapshot: Awaited<ReturnType<typeof getRepositoryLearningSnapshot>>): Record<string, unknown> {
+function compactTodayPlan(
+  snapshot: Awaited<ReturnType<typeof getRepositoryLearningSnapshot>>,
+  completedActivityIds: readonly string[] = [],
+): Record<string, unknown> {
   return {
     date: snapshot.today.date,
     day: snapshot.today.day,
+    plannedCalendarDay: snapshot.today.plannedCalendarDay,
+    isDayZero: snapshot.today.isDayZero,
     focus: snapshot.today.focus.slice(0, 5),
     strands: snapshot.today.strands.map((strand) => ({
       strand: strand.strand,
@@ -1753,6 +1773,7 @@ function compactTodayPlan(snapshot: Awaited<ReturnType<typeof getRepositoryLearn
       targetMinutes: strand.targetMinutes,
       minimumMinutes: strand.minimumMinutes,
     })),
+    completedActivityIds: [...completedActivityIds],
   };
 }
 
@@ -1905,6 +1926,17 @@ function compactUpcomingBoss(
 export type CoachLearningSnapshot = {
   date: string;
   day: number;
+  plannedCalendarDay: number;
+  mission: {
+    baselineStatus: "pending" | "recorded";
+    baselineDate: string | null;
+    actualStudyDay: number;
+    plannedCalendarDay: number;
+    isDayZero: boolean;
+    currentStudyDate: string | null;
+    lastStudyDate: string | null;
+    catchUpRequired: false;
+  };
   daysRemaining: number;
   phase: string;
   phaseFocus: readonly string[];
@@ -1928,6 +1960,9 @@ export type CoachLearningSnapshot = {
   conferencePriorities: Record<string, unknown>;
   recentConversationMetrics: Array<Record<string, unknown>>;
   upcomingBoss: Record<string, unknown> | null;
+  activeCheckpoint: LearningNoteView | null;
+  recentNotes: LearningNoteView[];
+  nextResumableAction: Record<string, unknown> | null;
 };
 
 /** Compact one-call coach context. Durable evidence and derived scores stay read-only here. */
@@ -1952,6 +1987,17 @@ export async function getLearningSnapshot(
   return {
     date: workspace.date,
     day: snapshot.day,
+    plannedCalendarDay: snapshot.plannedCalendarDay,
+    mission: {
+      baselineStatus: snapshot.mission.baselineStatus,
+      baselineDate: snapshot.mission.baselineDate,
+      actualStudyDay: snapshot.mission.actualStudyDay,
+      plannedCalendarDay: snapshot.mission.plannedCalendarDay,
+      isDayZero: snapshot.mission.isDayZero,
+      currentStudyDate: snapshot.mission.currentStudyDate,
+      lastStudyDate: snapshot.mission.lastStudyDate,
+      catchUpRequired: false,
+    },
     daysRemaining: snapshot.daysRemaining,
     phase: phase.id,
     phaseFocus: phase.focus,
@@ -1965,7 +2011,7 @@ export async function getLearningSnapshot(
     skillState,
     weakest: [...snapshot.weakest],
     dueItems: snapshot.dueItems,
-    today: compactTodayPlan(snapshot),
+    today: compactTodayPlan(snapshot, workspace.coaching.completedActivityIds),
     nextBestAction: compactAction(snapshot.nextBestAction),
     dueSummary: compactDueSummary(workspace, asOf),
     recentWins: snapshot.recentWins.slice(0, 5),
@@ -1975,6 +2021,19 @@ export async function getLearningSnapshot(
     conferencePriorities: compactConferencePriorities(workspace),
     recentConversationMetrics: compactConversationMetrics(workspace),
     upcomingBoss: compactUpcomingBoss(workspace, snapshot.day),
+    activeCheckpoint: workspace.coaching.activeCheckpoint,
+    recentNotes: workspace.coaching.notes,
+    nextResumableAction: workspace.coaching.activeCheckpoint?.checkpoint
+      ? {
+        activity: workspace.coaching.activeCheckpoint.checkpoint.activity,
+        nextAction: workspace.coaching.activeCheckpoint.checkpoint.nextAction,
+        pendingItemIds: workspace.coaching.activeCheckpoint.checkpoint.pendingItemIds,
+        introducedItemIds: workspace.coaching.activeCheckpoint.checkpoint.introducedItemIds,
+        ...(workspace.coaching.activeCheckpoint.checkpoint.sessionId
+          ? { sessionId: workspace.coaching.activeCheckpoint.checkpoint.sessionId }
+          : {}),
+      }
+      : null,
   };
 }
 
@@ -2000,7 +2059,7 @@ function assessmentEvidenceForScore(
   return { skill: "speaking", type: success ? EvidenceType.SPONTANEOUS_PRODUCTION_SUCCESS : EvidenceType.PRODUCTION_ERROR };
 }
 
-function scoreMap(value: AssessmentScores): Record<string, number> {
+function scoreMap(value: AssessmentScores, allowEmpty = false): Record<string, number> {
   const scores: Record<string, number> = {};
   for (const key of ASSESSMENT_RUBRIC_KEYS) {
     const score = finiteNumber(value[key]);
@@ -2009,7 +2068,7 @@ function scoreMap(value: AssessmentScores): Record<string, number> {
       scores[key] = score;
     }
   }
-  if (Object.keys(scores).length === 0) throw new Error("Invalid assessment scores");
+  if (Object.keys(scores).length === 0 && !allowEmpty) throw new Error("Invalid assessment scores");
   return scores;
 }
 
@@ -2130,7 +2189,10 @@ async function recordAssessment(
   const timestamp = validateOccurredAt(input.timestamp);
   const completedAt = input.completedAt === undefined ? undefined : validateOccurredAt(input.completedAt, "completedAt");
   const type = assessmentType(input.type);
-  const scores = scoreMap(input.scores);
+  // A score-free baseline is an explicit Day 0 completion marker. It never
+  // creates evidence or derived scores; non-baseline assessments still need
+  // at least one observable rubric score.
+  const scores = scoreMap(input.scores, type === AssessmentType.BASELINE);
   const firestore = db ?? getFirebaseAdminDb();
   const operation = bossBattle ? "record_boss_battle" : "record_conversation_assessment";
   const sessionIdInput = input.sessionId === undefined ? undefined : safeId(input.sessionId, "session ID");
@@ -2335,11 +2397,8 @@ export async function recordEvidenceBatch(
   // Fast rejection before claiming idempotency. Transaction repeats this check
   // against the same snapshots so a missing item can never partially commit.
   await assertEvidenceBatchItemsExist(firestore, safeUid, items);
-  const sessionIds = [...new Set(
-    [sessionId, ...items.map((item) => item.sessionId)]
-      .filter((value): value is string => typeof value === "string"),
-  )];
-  await assertEvidenceBatchSessionsExist(firestore, safeUid, sessionIds);
+  // Evidence can be recorded before a stable micro-burst session is finalized.
+  // Session IDs remain bounded references, but need not exist yet.
 
   const itemIds = [...new Set(
     items
@@ -2356,7 +2415,6 @@ export async function recordEvidenceBatch(
   const result = await firestore.runTransaction(async (transaction): Promise<EvidenceBatchResult> => {
     const snapshots = await transaction.getAll(
       idempotencyReference,
-      ...sessionIds.map((sessionIdValue) => sessionRef(firestore, safeUid, sessionIdValue)),
       ...itemReferences,
       ...progressReferences,
       evidenceDailyReference,
@@ -2370,11 +2428,7 @@ export async function recordEvidenceBatch(
       envelopeConflict("Idempotency record is incomplete");
     }
 
-    const sessionOffset = 1;
-    if (sessionIds.some((_, index) => !snapshots[sessionOffset + index]!.exists)) {
-      throw new Error("Invalid sessionId: learning session not found");
-    }
-    const itemOffset = sessionOffset + sessionIds.length;
+    const itemOffset = 1;
     const itemSnapshotById = new Map(itemIds.map((itemId, index) => [itemId, snapshots[itemOffset + index]!]))
     const progressOffset = itemOffset + itemIds.length;
     const progressSnapshotById = new Map(itemIds.map((itemId, index) => [itemId, snapshots[progressOffset + index]!]))
@@ -2527,7 +2581,6 @@ export async function recordReviewResults(
     return { ...duplicate, duplicate: true };
   }
   await assertReviewItemsExist(firestore, safeUid, items);
-  if (sessionId) await assertEvidenceBatchSessionsExist(firestore, safeUid, [sessionId]);
   const claim = await claimOperation(firestore, safeUid, key, operation, payloadHash, timestamp);
   if (claim.duplicate) {
     const duplicate = claim.envelope.result as unknown as ReviewResultsResult | undefined;

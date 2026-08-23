@@ -39,6 +39,12 @@ export interface LearnerProjectionInput {
   dailyLogs?: readonly DailyLog[];
   nextBoss?: BossProximity;
   asOf: string;
+  /**
+   * Active study-day ordinal supplied by the mission timeline. The planner
+   * keeps its existing calendar fallback for pure/unit callers that do not
+   * have durable timeline context.
+   */
+  missionDay?: number;
 }
 
 interface Observation {
@@ -1460,7 +1466,7 @@ export function deriveLearnerSummary(input: LearnerProjectionInput): LearnerSumm
     weakest,
     skillRecords,
     today,
-    missionDay: missionDayAt(input.asOf),
+    missionDay: input.missionDay ?? missionDayAt(input.asOf),
     momentum,
     recentSessions: input.sessions,
     recentEvidence: input.evidence,

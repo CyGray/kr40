@@ -44,6 +44,18 @@ const MISSION_PHASES = [
   },
 ] as const;
 
+const SKILL_SIGNAL_STYLE: CSSProperties = {
+  display: "block",
+  color: "var(--ink-tertiary)",
+  fontSize: "9px",
+  fontWeight: 650,
+  letterSpacing: "0.03em",
+  lineHeight: 1.2,
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "normal",
+};
+
 function progressStyle(value: number): CSSProperties {
   return { "--progress": `${Math.min(100, Math.max(0, value))}%` } as CSSProperties;
 }
@@ -60,6 +72,11 @@ function phaseAt(day: number) {
   return MISSION_PHASES.find((phase) => day >= phase.start && day <= phase.end) ?? MISSION_PHASES[4];
 }
 
+function skillSignalLabel(known: boolean | undefined, confidence: number | undefined): string {
+  if (!known) return "unknown";
+  return confidence === undefined ? "confidence pending" : `${Math.round(confidence)}% confidence`;
+}
+
 export function Kr40Home({
   snapshot,
   status = snapshot.hasEvidence ? "ready" : "baseline",
@@ -73,6 +90,13 @@ export function Kr40Home({
   const minimumMinutes = snapshot.strands.reduce((total, strand) => total + strand.minimumMinutes, 0);
   const phase = phaseAt(snapshot.day);
   const readinessText = snapshot.readinessKnown ? `${snapshot.readiness}%` : "—";
+  const readinessSignal = snapshot.readinessKnown
+    ? snapshot.readinessConfidence !== undefined
+      ? `${Math.round(snapshot.readinessConfidence * 100)}% confidence`
+      : "confidence pending"
+    : snapshot.hasEvidence
+      ? "unknown · awaiting enough signal"
+      : "unknown · awaiting baseline";
 
   return (
     <div className="home-page" aria-busy={status === "loading"}>
@@ -138,9 +162,7 @@ export function Kr40Home({
           <p className="section-label">IW-FCV readiness</p>
           <div className="readiness-value">
             <strong className="tabular">{readinessText}</strong>
-            {snapshot.readinessKnown
-              ? <span>{snapshot.readinessConfidence !== undefined ? `${Math.round(snapshot.readinessConfidence * 100)}% confidence` : "derived percent"}</span>
-              : <span>{snapshot.hasEvidence ? "awaiting enough signal" : "awaiting baseline"}</span>}
+            <span>{readinessSignal}</span>
           </div>
           <p>{snapshot.readinessNote}</p>
           <div
@@ -150,9 +172,9 @@ export function Kr40Home({
             aria-valuemin={snapshot.readinessKnown ? 0 : undefined}
             aria-valuemax={snapshot.readinessKnown ? 100 : undefined}
             aria-valuenow={snapshot.readinessKnown ? snapshot.readiness : undefined}
-            aria-valuetext={snapshot.readinessKnown ? `${snapshot.readiness} percent` : undefined}
+            aria-valuetext={snapshot.readinessKnown ? `${snapshot.readiness} percent; ${readinessSignal}` : undefined}
           >
-            <span style={progressStyle(snapshot.readiness)} />
+            <span style={progressStyle(snapshot.readinessKnown ? snapshot.readiness : 0)} />
           </div>
           <div className="readiness-verbs" aria-hidden="true">
             <span>Meet</span><span>Explain</span><span>Repair</span><span>Continue</span>
@@ -225,13 +247,18 @@ export function Kr40Home({
             <span>{snapshot.hasEvidence ? "Evidence-led" : "Baseline needed"}</span>
           </div>
           <ol className="weakness-list">
-            {snapshot.weakestAreas.map((area, index) => (
-              <li key={area.label}>
-                <span className="tabular">0{index + 1}</span>
-                <div><strong>{area.label}</strong><small>{area.evidence}</small></div>
-                <b className="tabular">{snapshot.hasEvidence ? area.score : "—"}</b>
-              </li>
-            ))}
+            {snapshot.weakestAreas.map((area, index) => {
+              const skill = snapshot.skills.find((entry) => entry.label === area.label);
+              const known = skill?.known === true;
+              const signal = skillSignalLabel(skill?.known, skill?.confidence);
+              return (
+                <li key={area.label}>
+                  <span className="tabular">0{index + 1}</span>
+                  <div><strong>{area.label}</strong><small>{area.evidence} · {signal}</small></div>
+                  <b className="tabular">{known ? area.score : "—"}</b>
+                </li>
+              );
+            })}
           </ol>
         </div>
 
@@ -271,10 +298,12 @@ export function Kr40Home({
         <div className="skill-ledger" aria-label="Mission skill overview">
           {snapshot.skills.map((skill) => (
             <div className="skill-ledger-row" key={skill.label}>
-              <span>{skill.label}</span>
-              <div className="skill-line" aria-hidden="true"><i style={progressStyle(skill.value)} /></div>
+              <span>
+                {skill.label}
+                <small style={SKILL_SIGNAL_STYLE}>{skillSignalLabel(skill.known, skill.confidence)}</small>
+              </span>
+              <div className="skill-line" aria-hidden="true"><i style={progressStyle(skill.known ? skill.value : 0)} /></div>
               <strong className="tabular">{skill.known ? skill.value : "—"}</strong>
-              <small>{skill.note}</small>
             </div>
           ))}
         </div>

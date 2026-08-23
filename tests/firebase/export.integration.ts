@@ -58,6 +58,18 @@ test("learner export strips replay metadata recursively but keeps learning conte
     semanticFingerprint: "private-fingerprint",
     refreshToken: "private-refresh-token",
   });
+  await db.doc(`${root}/coachingNotes/checkpoint-1`).set({
+    category: "checkpoint",
+    checkpoint: { activity: "Burst 4", nextAction: "Attempt retrieval", status: "active" },
+    createdAt: new Date("2026-08-23T01:00:00.000Z"),
+    updatedAt: new Date("2026-08-23T01:00:00.000Z"),
+    idempotencyKey: "private-note-key",
+  });
+  await db.doc(`${root}/activityCompletions/complete-1`).set({
+    activityId: "day-01-output",
+    date: "2026-08-23",
+    idempotencyKey: "private-completion-key",
+  });
 
   const exported = await exportLearnerData(uid, db, { exportedAt: "2026-09-30T00:00:00.000Z" });
   const evidence = exported.evidence.find((document) => document.id === "evidence-1");
@@ -82,5 +94,8 @@ test("learner export strips replay metadata recursively but keeps learning conte
   assert.equal(checkpoint.data.readiness, 42);
   assert.equal(Object.hasOwn(checkpoint.data, "semanticFingerprint"), false);
   assert.equal(Object.hasOwn(checkpoint.data, "refreshToken"), false);
+  assert.equal(exported.coachingNotes[0]?.data.category, "checkpoint");
+  assert.equal(Object.hasOwn(exported.coachingNotes[0]?.data ?? {}, "idempotencyKey"), false);
+  assert.equal(exported.activityCompletions[0]?.data.activityId, "day-01-output");
   assert.doesNotThrow(() => JSON.stringify(exported));
 });

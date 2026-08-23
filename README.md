@@ -6,6 +6,7 @@ This document covers setup, operation, data contracts, and v1.0.0 status. Learni
 
 - [`KR40_STUDY_PLAN.md`](./KR40_STUDY_PLAN.md) — mission, Four Strands, phases, scenarios, and milestones
 - [`KR40_APP_CONTEXT.md`](./KR40_APP_CONTEXT.md) — product model, evidence rules, security boundaries, and MCP intent
+- [`docs/KR40_COACHING_PROTOCOL.md`](./docs/KR40_COACHING_PROTOCOL.md) — Day 0/actual-study-day semantics, resumable coaching, micro-bursts, and the MCP workflow
 
 ## Current status
 
@@ -33,7 +34,7 @@ ChatGPT ── OAuth 2.1 + PKCE /mcp ────┘
 - Four Strands remain `input`, `study`, `output`, and `fluency`: 40-minute targets, 10-minute minimum per strand, 160 minutes for a full day, 40 minutes for a minimum day.
 - All accepted writes carry server-owned source/timestamp and an idempotency key. Retry payloads must match the original request.
 - Production browser and MCP identity comes from verified auth plus server-owned `KR40_USER_UID`; callers never select a UID.
-- Remote MCP advertises OAuth 2.1 authorization-code flow with S256 PKCE. Public CIMD clients are restricted to the supported client-metadata origins; authorization codes are opaque, short-lived, single-use, and bound to client, exact redirect URI, resource, and PKCE verifier.
+- Remote MCP advertises OAuth 2.1 authorization-code flow with S256 PKCE. Public CIMD clients are restricted to the supported client-metadata origins; user-defined confidential clients use `client_secret_basic`; authorization codes are opaque, short-lived, single-use, and bound to client, exact redirect URI, resource, and PKCE verifier.
 - Access tokens are opaque and server-managed. Refresh tokens rotate atomically, and reuse of a rotated token is rejected. OAuth metadata, authorization, and token responses never cache or log credentials.
 - Browser writes go through verified server routes. Firestore rules deny direct writes to evidence, sessions, derived state, idempotency, and reference data.
 - API and MCP responses are `no-store`. The service worker caches only public static shell/reference assets, never authenticated requests, secrets, `/api`, or `/mcp` responses.
@@ -96,6 +97,11 @@ KR40_USER_UID=
 # Required for remote OAuth metadata/redirect validation; omit for local-only work.
 KR40_PUBLIC_ORIGIN=
 
+# Optional user-defined ChatGPT OAuth client (set both together). The token
+# endpoint uses client_secret_basic; keep the secret server-only.
+KR40_OAUTH_CLIENT_ID=
+KR40_OAUTH_CLIENT_SECRET=
+
 # Optional compatibility bearer for non-OAuth MCP clients. Never use this for
 # ChatGPT OAuth, and never put it in a URL or tool argument.
 KR40_MCP_BEARER_TOKEN=
@@ -133,7 +139,7 @@ Store the result only in `KR40_MCP_BEARER_TOKEN` on the local server/Vercel. Rot
 6. Configure one Admin credential path: the `FIREBASE_*` triplet, the `FIREBASE_ADMIN_*` aliases, ADC, or managed runtime credentials. Keep private-key newline handling as described above.
 7. Deploy the app, sign in once with the intended Google account, then find that account's UID in Firebase Console → Authentication → Users. Copy the UID exactly into server-only `KR40_USER_UID`.
 8. Set `KR40_PUBLIC_ORIGIN` to the exact HTTPS origin serving the app (for this deployment, `https://kr.kyleuy.com`). Do not add a trailing slash or a path.
-9. Keep `KR40_USER_UID` server-only. OAuth uses opaque server-managed state; no OAuth signing key, client secret, or access-token value belongs in `.env.local`.
+9. Keep `KR40_USER_UID` server-only. OAuth uses opaque server-managed state; no OAuth signing key or access-token value belongs in `.env.local`. For user-defined ChatGPT OAuth, set `KR40_OAUTH_CLIENT_ID` and `KR40_OAUTH_CLIENT_SECRET` together and keep both server-only.
 10. If a non-OAuth MCP client still needs compatibility, set a long random `KR40_MCP_BEARER_TOKEN`; keep it server-only and rotate it if exposed.
 
 The production auth guard fails closed when `KR40_USER_UID` is missing and accepts only the configured Google account. Local development and emulator tests may omit the UID when emulator routing is explicit.
@@ -147,6 +153,7 @@ Set the same variables in the Vercel project settings (Project → Settings → 
 - `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY`, or the `FIREBASE_ADMIN_*` aliases
 - `KR40_USER_UID`
 - `KR40_PUBLIC_ORIGIN` (for production, `https://kr.kyleuy.com`)
+- optional `KR40_OAUTH_CLIENT_ID` and `KR40_OAUTH_CLIENT_SECRET` together for user-defined ChatGPT OAuth (`client_secret_basic`); keep both server-only
 - optional `KR40_MCP_BEARER_TOKEN` only for legacy/non-OAuth MCP clients
 - no `FIRESTORE_EMULATOR_HOST`, `FIREBASE_AUTH_EMULATOR_HOST`, or local ADC path in production
 
@@ -189,7 +196,7 @@ For the PWA smoke path, open the deployment, sign in with the allow-listed Googl
 
 External deployment actions:
 
-1. In the production hosting environment, set `KR40_PUBLIC_ORIGIN=https://kr.kyleuy.com` and the intended server-only `KR40_USER_UID`. Keep Firebase Admin values server-only. Do not create or paste an OAuth signing secret, client secret, or access token; OAuth state, opaque authorization codes, access tokens, and rotating refresh tokens are server-managed.
+1. In the production hosting environment, set `KR40_PUBLIC_ORIGIN=https://kr.kyleuy.com` and the intended server-only `KR40_USER_UID`. Keep Firebase Admin values server-only. For public CIMD mode, do not create or paste a client secret. For user-defined mode, set the matching `KR40_OAUTH_CLIENT_ID`/`KR40_OAUTH_CLIENT_SECRET` pair server-side; never commit the secret. OAuth state, opaque authorization codes, access tokens, and rotating refresh tokens are server-managed.
 2. Redeploy, then confirm these HTTPS endpoints return metadata without credentials: `https://kr.kyleuy.com/.well-known/oauth-authorization-server` and `https://kr.kyleuy.com/.well-known/oauth-protected-resource`. `/mcp` remains protected.
 
 ChatGPT connector actions:
@@ -199,6 +206,23 @@ ChatGPT connector actions:
 3. Choose `Authentication: OAuth`.
 4. In Advanced authentication, use the public-client/CIMD flow with PKCE. Let ChatGPT provide its client metadata URL (`client_id`) and redirect URI; use `S256` PKCE. Do not enter a client secret, bearer token, or a manually invented redirect URI.
 5. Complete the browser authorization/consent flow, then confirm the connection exposes KR40 tools. Start coaching with `get_learning_snapshot`.
+
+### User-defined ChatGPT OAuth client mode
+
+Use this mode when ChatGPT's custom connector form asks for a client ID and client secret instead of a client-metadata URL. Configure both `KR40_OAUTH_CLIENT_ID` and `KR40_OAUTH_CLIENT_SECRET` on the server; the token endpoint authenticates this confidential client with `client_secret_basic`. Never commit or paste a real secret into source control or documentation.
+
+Enter these exact fields in ChatGPT:
+
+- Auth server base origin: `https://kr.kyleuy.com`
+- Authorization URL: `/oauth/authorize` (full URL: `https://kr.kyleuy.com/oauth/authorize`)
+- Token URL: `/oauth/token` (full URL: `https://kr.kyleuy.com/oauth/token`)
+- Registration URL: none; leave it blank
+- Resource: `/mcp` (full resource: `https://kr.kyleuy.com/mcp`)
+- Scopes: `kr40:read kr40:write`
+- Token endpoint authentication: `client_secret_basic`
+- Client ID/secret: the matching values configured as `KR40_OAUTH_CLIENT_ID` / `KR40_OAUTH_CLIENT_SECRET`
+
+Callback semantics: ChatGPT supplies the callback/redirect URI for its connector. Register that exact URI for the configured client; do not invent one, substitute `/mcp`, or use the authorization URL as the callback. ChatGPT sends the exact `redirect_uri` with the authorization request and reuses it for the authorization-code exchange. The server returns the one-use code to that callback with `code`, `state`, and issuer context; ChatGPT then exchanges it at `/oauth/token` with the same client ID, callback, and PKCE verifier using `client_secret_basic`. Keep public CIMD mode above when ChatGPT can provide its own client-metadata URL; do not mix the two modes' client credentials.
 
 OAuth clients must use exact registered redirect URIs and the server-approved resource. Authorization codes cannot be replayed; refresh tokens rotate and reuse of an old token is rejected. If the connector reports a metadata, redirect, resource, or PKCE error, fix the deployment/client configuration; do not disable these checks.
 
@@ -307,17 +331,19 @@ Authenticated `GET /api/export` returns a bounded, allow-listed JSON object:
   "scenarios": [],
   "curriculum": [],
   "checkpoints": [],
+  "coachingNotes": [],
+  "activityCompletions": [],
   "conferenceContext": null,
   "summary": null,
   "truncated": {}
 }
 ```
 
-Each collection entry is `{ "id": "...", "data": { ... } }`. Default maximums are items 500, evidence 5,000, progress 500, sessions 500, assessments 100, daily logs 100, scenarios 100, curriculum 40, and checkpoints 40. Export scrubs credentials, tokens, private keys, idempotency/retry envelopes, request metadata, and other operational fields. It never exports Firebase credentials or the server bearer. Export is read-only and scoped to the verified Firebase user; callers cannot choose a UID, path, or collection.
+Each collection entry is `{ "id": "...", "data": { ... } }`. Default maximums are items 500, evidence 5,000, progress 500, sessions 500, assessments 100, daily logs 100, scenarios 100, curriculum 40, checkpoints 40, coaching notes 100, and activity completions 200. Export scrubs credentials, tokens, private keys, idempotency/retry envelopes, request metadata, and other operational fields. It never exports Firebase credentials or the server bearer. Export is read-only and scoped to the verified Firebase user; callers cannot choose a UID, path, or collection.
 
 ## MCP tools
 
-`POST /mcp` exposes these 15 narrow tools. Reads are server-scoped and derived; writes are validated, auditable, idempotent, and never direct score setters. `get_due_items` is current-only by contract: omit `asOf`; historical due queues are not accepted. Model-facing readiness and skill values are nullable: unknown values are `null`, never a measured zero.
+`POST /mcp` exposes these 18 narrow tools. Reads are server-scoped and derived; writes are validated, auditable, idempotent, and never direct score setters. `get_due_items` is current-only by contract: omit `asOf`; historical due queues are not accepted. Model-facing readiness and skill values are nullable: unknown values are `null`, never a measured zero.
 
 | Tool | Use | Boundary |
 | --- | --- | --- |
@@ -329,6 +355,9 @@ Each collection entry is `{ "id": "...", "data": { ... } }`. Default maximums ar
 | `get_due_items` | Select bounded review items due now. | Current server-time queue only; no historical `asOf`; read-only and cannot mutate due dates or progress. |
 | `get_item_progress` | Inspect one lexeme, chunk, or grammar item and derived progress. | Known item ID only; read-only. |
 | `search_language_items` | Find bounded mission items by text, type, or tag. | Not unrestricted Firestore search; read-only. |
+| `upsert_language_items` | Create or enrich up to 20 compact mission lexemes, chunks, or grammar items before recording evidence. | Stable server item IDs, logical deduplication, aliases, and retry safety; not a generic dictionary/CMS. |
+| `complete_daily_activity` | Store one completed canonical Four-Strands activity when completion is known separately from time. | Never invents minutes, mastery, readiness, or scores. |
+| `save_learning_note` | Save an active/completed checkpoint or bounded coaching observation/constraint. | Notes are not evidence and never change projections; snapshot surfaces the active checkpoint. |
 | `get_recent_sessions` | Review bounded recent practice metrics. | No retry internals or arbitrary paths. |
 | `get_skill_breakdown` | Read seven evidence-derived skills, confidence, readiness contribution, momentum, and productive counts. | Cannot assign or override scores. |
 | `get_milestone_progress` | Inspect canonical Day 1–40 boss checkpoints and observations. | Does not mark a battle complete. |
@@ -338,6 +367,8 @@ Each collection entry is `{ "id": "...", "data": { ... } }`. Default maximums ar
 | `record_boss_battle` | Store one canonical Day 1–40 milestone simulation observation. | Canonical assessment shape; idempotent and evidence-derived. |
 
 Write schemas require a bounded `idempotencyKey`; the MCP adapter owns `source: "chatgpt_mcp"` and validates/derives timestamps. Inputs reject UID, path, secret, direct-score, and unknown fields. The server resolves the configured learner from `KR40_USER_UID`.
+
+`get_learning_snapshot` carries both the immutable planned calendar milestone and the actual active-study-day ordinal. A completed baseline is explicit Day 0; skipped dates create no catch-up debt; the conference countdown remains calendar-correct. Use the [coaching protocol](./docs/KR40_COACHING_PROTOCOL.md) for the required catalog → evidence → micro-session → checkpoint workflow and the opt-in Burst 4 continuity bootstrap.
 
 ## Offline and cache behavior
 

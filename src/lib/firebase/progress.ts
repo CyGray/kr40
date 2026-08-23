@@ -61,6 +61,9 @@ export function learningItemFromFirestore(
     type: value?.type === "chunk" || value?.type === "grammar" ? value.type : "lexeme",
     korean: typeof value?.korean === "string" ? value.korean : "",
     english: typeof value?.english === "string" ? value.english : "",
+    ...(Array.isArray(value?.aliases)
+      ? { aliases: value.aliases.filter((alias): alias is string => typeof alias === "string").slice(0, 20) }
+      : {}),
     tags: Array.isArray(value?.tags) ? value.tags.filter((tag): tag is string => typeof tag === "string") : [],
     difficulty: typeof value?.difficulty === "number" ? value.difficulty : 0,
     importance: typeof value?.importance === "number" ? value.importance : 0,

@@ -17,7 +17,9 @@ type ExportCollectionName =
   | "dailyLogs"
   | "scenarios"
   | "curriculum"
-  | "checkpoints";
+  | "checkpoints"
+  | "coachingNotes"
+  | "activityCompletions";
 
 export type LearnerExportDocument = {
   id: string;
@@ -37,6 +39,8 @@ export type LearnerDataExport = {
   scenarios: LearnerExportDocument[];
   curriculum: LearnerExportDocument[];
   checkpoints: LearnerExportDocument[];
+  coachingNotes: LearnerExportDocument[];
+  activityCompletions: LearnerExportDocument[];
   conferenceContext: Record<string, unknown> | null;
   summary: Record<string, unknown> | null;
   truncated: Partial<Record<ExportCollectionName, boolean>>;
@@ -58,6 +62,8 @@ const DEFAULT_LIMITS: Readonly<Record<ExportCollectionName, number>> = {
   scenarios: 100,
   curriculum: 40,
   checkpoints: 40,
+  coachingNotes: 100,
+  activityCompletions: 200,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -183,6 +189,8 @@ export async function exportLearnerData(
     "scenarios",
     "curriculum",
     "checkpoints",
+    "coachingNotes",
+    "activityCompletions",
   ];
   const collectionMap = {
     items: "languageItems",
@@ -194,6 +202,8 @@ export async function exportLearnerData(
     scenarios: "scenarios",
     curriculum: "curriculum",
     checkpoints: "checkpoints",
+    coachingNotes: "coachingNotes",
+    activityCompletions: "activityCompletions",
   } as const;
   const limits = Object.fromEntries(
     names.map((name) => [name, safeLimit(options.limits?.[name], DEFAULT_LIMITS[name])]),

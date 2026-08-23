@@ -75,7 +75,8 @@ test("Firestore repository reads one cockpit and makes writes idempotent", async
   ]);
 
   const plan = await getTodayPlan(uid, date, db);
-  assert.equal(plan.source, "firestore");
+  assert.equal(plan.source, "baseline");
+  assert.equal(plan.day, 0);
   assert.equal(plan.minimumMinutes, 40);
   // Current-day plan reads refresh stale derived logs from durable activity;
   // this seed has no sessions yet, so the durable projection is empty.
@@ -96,7 +97,9 @@ test("Firestore repository reads one cockpit and makes writes idempotent", async
   assert.equal(new Set(plan.minimumPlan.activities.map((activity) => activity.id)).size, 4);
 
   const snapshot = await getLearningSnapshot(uid, date, db);
-  assert.equal(snapshot.day, missionDayAt(`${date}T12:00:00+08:00`));
+  assert.equal(snapshot.day, 0);
+  assert.equal(snapshot.plannedCalendarDay, missionDayAt(`${date}T12:00:00+08:00`));
+  assert.equal(snapshot.mission.isDayZero, true);
   // Current-day reads refresh stale legacy summary state from durable
   // evidence; this seed has no observations yet, so unknown/empty is honest.
   assert.equal(snapshot.readiness, 0);
@@ -134,6 +137,7 @@ test("Firestore repository reads one cockpit and makes writes idempotent", async
   assert.equal(dailyLogAfterSession.data()?.minutesByStrand.output, 10);
   assert.ok((dailyLogAfterSession.data()?.sessionIds as string[]).includes(firstSession.sessionId));
   const snapshotAfterSession = await getLearningSnapshot(uid, date, db);
+  assert.equal(snapshotAfterSession.day, 1);
   assert.equal(snapshotAfterSession.today.minutes.output, 10);
   assert.equal(snapshotAfterSession.momentum?.learningMinutes, 10);
   assert.equal(snapshotAfterSession.readinessKnown, true);

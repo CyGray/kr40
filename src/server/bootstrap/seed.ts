@@ -51,7 +51,7 @@ function userDocument(
 function metadata(): Record<string, unknown> {
   return {
     seedVersion: KR40_DAY1_SEED_VERSION,
-    seedSource: "kr40-day1",
+    seedSource: "kr40-foundation",
     createdAt: SEED_TIMESTAMP,
     updatedAt: SEED_TIMESTAMP,
   };

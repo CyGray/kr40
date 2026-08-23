@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   getDueItemsSchema,
   getLearningSnapshotSchema,
+  completeDailyActivitySchema,
   recordBossBattleSchema,
   recordConversationAssessmentSchema,
   recordEvidenceSchema,
@@ -11,6 +12,8 @@ import {
   recordLearningSessionSchema,
   recordReviewResultsSchema,
   searchLanguageItemsSchema,
+  saveLearningNoteSchema,
+  upsertLanguageItemsSchema,
 } from "../../src/mcp/schemas";
 
 test("learning sessions require type and Four-Strands identity while metrics stay optional", () => {
@@ -106,6 +109,78 @@ test("coach reads stay narrow and due query is current-only and bounded", () => 
   assert.equal(searchLanguageItemsSchema.safeParse({ query: "research", firestorePath: "users/x" }).success, false);
 });
 
+test("catalog, checkpoint, and completion writes stay bounded and domain-specific", () => {
+  assert.equal(upsertLanguageItemsSchema.safeParse({
+    idempotencyKey: "catalog-001",
+    items: [{
+      type: "lexeme",
+      korean: "공부하다",
+      english: "to study",
+      aliases: ["공부", "공부해요"],
+      tags: ["foundation"],
+      difficulty: 0.2,
+      importance: 0.9,
+      conferenceRelevance: 0.7,
+    }],
+  }).success, true);
+  assert.equal(upsertLanguageItemsSchema.safeParse({
+    idempotencyKey: "catalog-002",
+    items: Array.from({ length: 21 }, () => ({
+      type: "lexeme",
+      korean: "공부하다",
+      english: "to study",
+      tags: ["foundation"],
+      difficulty: 0.2,
+      importance: 0.9,
+      conferenceRelevance: 0.7,
+    })),
+  }).success, false);
+  assert.equal(upsertLanguageItemsSchema.safeParse({
+    idempotencyKey: "catalog-003",
+    items: [],
+    path: "users/other/languageItems",
+  }).success, false);
+
+  assert.equal(saveLearningNoteSchema.safeParse({
+    idempotencyKey: "checkpoint-001",
+    noteId: "day1-burst4",
+    category: "checkpoint",
+    checkpoint: {
+      activity: "Day 1 Burst 4 retrieval",
+      introducedItemIds: ["foundation-major"],
+      pendingItemIds: ["foundation-major"],
+      nextAction: "Attempt the pending retrieval prompts.",
+      sessionId: "day1-burst4-session",
+      status: "active",
+    },
+  }).success, true);
+  assert.equal(saveLearningNoteSchema.safeParse({
+    idempotencyKey: "checkpoint-002",
+    category: "checkpoint",
+    text: "not enough without checkpoint details",
+  }).success, false);
+  assert.equal(saveLearningNoteSchema.safeParse({
+    idempotencyKey: "note-001",
+    category: "coaching_observation",
+    text: "Kyle needed one repeat before producing the chunk.",
+    readiness: 100,
+  }).success, false);
+
+  assert.equal(completeDailyActivitySchema.safeParse({
+    idempotencyKey: "activity-001",
+    activityId: "day-01-output",
+    sessionId: "day1-output-burst",
+  }).success, true);
+  assert.equal(completeDailyActivitySchema.safeParse({
+    idempotencyKey: "activity-legacy-day1",
+    activityId: "day1-output",
+  }).success, true);
+  assert.equal(completeDailyActivitySchema.safeParse({
+    idempotencyKey: "activity-002",
+    activityId: "day-41-output",
+  }).success, false);
+});
+
 test("review batch and assessment schemas reject direct derived-state fields", () => {
   const review = recordReviewResultsSchema.safeParse({
     idempotencyKey: "review-batch-001",
@@ -140,6 +215,16 @@ test("review batch and assessment schemas reject direct derived-state fields", (
   assert.equal(recordConversationAssessmentSchema.safeParse({
     ...assessment,
     metrics: { durationSec: 600, successfulRepairs: 2 },
+  }).success, false);
+  assert.equal(recordConversationAssessmentSchema.safeParse({
+    idempotencyKey: "baseline-marker-001",
+    type: "baseline",
+    scores: {},
+  }).success, true);
+  assert.equal(recordConversationAssessmentSchema.safeParse({
+    idempotencyKey: "unscored-conversation-001",
+    type: "guided_conversation",
+    scores: {},
   }).success, false);
 });
 

@@ -154,11 +154,7 @@ const pwaAssessmentScoresSchema = z
     repairAbility: z.number().min(0).max(100).optional(),
     initiative: z.number().min(0).max(100).optional(),
   })
-  .strict()
-  .refine(
-    (value) => Object.values(value).some((score) => score !== undefined),
-    "At least one assessment score required",
-  );
+  .strict();
 
 const pwaAssessmentMetricsSchema = z
   .object({
@@ -208,7 +204,16 @@ const pwaAssessmentFields = z
     metrics: pwaAssessmentMetricsSchema.optional(),
     notes: z.string().max(2_000).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((value, context) => {
+    if (value.type !== "baseline" && !Object.values(value.scores).some((score) => score !== undefined)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["scores"],
+        message: "At least one assessment score is required outside a score-free baseline marker",
+      });
+    }
+  });
 
 const pwaAssessmentSchema = pwaAssessmentFields;
 

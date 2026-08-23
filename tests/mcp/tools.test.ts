@@ -7,8 +7,11 @@ import {
   runRecordEvidence,
   runRecordEvidenceBatch,
   runRecordLearningSession,
+  runCompleteDailyActivity,
   runGetDueItems,
   runRecordReviewResults,
+  runSaveLearningNote,
+  runUpsertLanguageItems,
   type McpToolDependencies,
 } from "../../src/mcp/tools";
 
@@ -172,6 +175,63 @@ test("MCP write adapters force server UID, source, and timestamp for every write
       assert.equal(typeof input.timestamp, "string");
       assert.equal(Object.hasOwn(input, "uid"), false);
       assert.equal(Object.hasOwn(input, "path"), false);
+    }
+  } finally {
+    if (previousUid === undefined) delete process.env.KR40_USER_UID;
+    else process.env.KR40_USER_UID = previousUid;
+  }
+});
+
+test("MCP catalog, checkpoint, and activity adapters own identity and timestamps", async () => {
+  const previousUid = process.env.KR40_USER_UID;
+  process.env.KR40_USER_UID = "mcp-coaching-state-user";
+  const captures: Array<{ operation: string; uid: string; input: Record<string, unknown> }> = [];
+  const capture = (operation: string) => async (uid: string, input: Record<string, unknown>) => {
+    captures.push({ operation, uid, input });
+    return { duplicate: false, operation };
+  };
+  const dependencies = {
+    upsertLanguageItems: capture("catalog"),
+    saveLearningNote: capture("note"),
+    completeDailyActivity: capture("activity"),
+  } as unknown as McpToolDependencies;
+
+  try {
+    const responses = await Promise.all([
+      runUpsertLanguageItems({
+        idempotencyKey: "mcp-catalog-001",
+        items: [{
+          type: "lexeme",
+          korean: "공부하다",
+          english: "to study",
+          tags: ["foundation"],
+          difficulty: 0.2,
+          importance: 0.9,
+          conferenceRelevance: 0.7,
+        }],
+      }, dependencies),
+      runSaveLearningNote({
+        idempotencyKey: "mcp-note-001",
+        category: "checkpoint",
+        checkpoint: {
+          activity: "Day 1 Burst 4",
+          nextAction: "Attempt retrieval.",
+          status: "active",
+        },
+      }, dependencies),
+      runCompleteDailyActivity({
+        idempotencyKey: "mcp-activity-001",
+        activityId: "day-01-output",
+      }, dependencies),
+    ]);
+    assert.equal(responses.every((response) => response.isError === undefined), true);
+    assert.deepEqual(captures.map((capture) => capture.operation).sort(), ["activity", "catalog", "note"]);
+    for (const { operation, uid, input } of captures) {
+      assert.equal(uid, "mcp-coaching-state-user");
+      assert.equal(input.source, "chatgpt_mcp");
+      assert.equal(Object.hasOwn(input, "uid"), false);
+      assert.equal(Object.hasOwn(input, "path"), false);
+      if (operation !== "catalog") assert.equal(typeof input.timestamp, "string");
     }
   } finally {
     if (previousUid === undefined) delete process.env.KR40_USER_UID;

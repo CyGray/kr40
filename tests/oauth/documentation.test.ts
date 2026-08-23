@@ -17,11 +17,13 @@ test("OAuth connector runbook names exact KR40 endpoint and public-client PKCE s
   assert.match(readme, /refresh tokens rotate/);
 });
 
-test("OAuth example config exposes origin only, never an OAuth signing secret", async () => {
+test("OAuth example config keeps signing material out while documenting the optional confidential client pair", async () => {
   const envExample = await readFile(path.join(root, ".env.example"), "utf8");
 
   assert.match(envExample, /^KR40_PUBLIC_ORIGIN=\s*$/m);
   assert.match(envExample, /opaque server-managed state\/tokens/i);
-  assert.match(envExample, /No signing secret or client\s+# secret belongs here/i);
-  assert.doesNotMatch(envExample, /OAUTH_(?:SIGNING|TOKEN|CLIENT_SECRET|PRIVATE_KEY)/i);
+  assert.match(envExample, /^KR40_OAUTH_CLIENT_ID=\s*$/m);
+  assert.match(envExample, /^KR40_OAUTH_CLIENT_SECRET=\s*$/m);
+  assert.match(envExample, /keep the secret server-only/i);
+  assert.doesNotMatch(envExample, /OAUTH_(?:SIGNING|TOKEN|PRIVATE_KEY)/i);
 });

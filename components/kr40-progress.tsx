@@ -67,6 +67,11 @@ type HistorySeries = {
   confidenceKnown: number;
 };
 
+function skillConfidenceLabel(known: boolean, confidence: number | undefined): string {
+  if (!known) return confidence === undefined ? "unknown · confidence pending" : `unknown · ${Math.round(confidence * 100)}% confidence`;
+  return confidence === undefined ? "confidence pending" : `${Math.round(confidence * 100)}% confidence`;
+}
+
 function sortedHistory(history: Kr40HistoryPoint[]): Kr40HistoryPoint[] {
   return [...history].sort((left, right) => left.date.localeCompare(right.date) || (left.day ?? 0) - (right.day ?? 0));
 }
@@ -117,12 +122,14 @@ function HistoryTrend({
   idPrefix,
   maxValue = 100,
   formatValue = (value: number) => `${Math.round(value)}%`,
+  showConfidence = false,
 }: {
   points: HistorySeriesPoint[];
   label: string;
   idPrefix: string;
   maxValue?: number;
   formatValue?: (value: number) => string;
+  showConfidence?: boolean;
 }) {
   if (points.length < 2) {
     return (
@@ -159,7 +166,16 @@ function HistoryTrend({
     segment.push(point);
   });
   if (segment.length > 1) segments.push(segment.map((entry) => `${entry.x},${entry.y}`).join(" "));
-  const description = coordinates.map((point) => `${point.day ? `Day ${point.day}` : point.date}: ${formatValue(point.value)}`).join(", ");
+  const description = coordinates.map((point) => {
+    const confidence = showConfidence
+      ? point.confidence === undefined ? "confidence unknown" : `${Math.round(point.confidence * 100)}% confidence`
+      : undefined;
+    return `${point.day ? `Day ${point.day}` : point.date}: ${formatValue(point.value)}${confidence ? ` (${confidence})` : ""}`;
+  }).join(", ");
+  const latest = points[points.length - 1];
+  const latestConfidence = showConfidence
+    ? latest?.confidence === undefined ? " · confidence unknown" : ` · ${Math.round(latest.confidence * 100)}% confidence`
+    : "";
   return (
     <figure className="history-trend">
       <svg viewBox={`0 0 ${width} 90`} role="img" aria-labelledby={`${idPrefix}-trend-title ${idPrefix}-trend-description`}>
@@ -170,13 +186,13 @@ function HistoryTrend({
         {segments.map((pointsAttribute, index) => <polyline className="trend-line" points={pointsAttribute} key={`${idPrefix}-segment-${index}`} />)}
         {coordinates.map((point) => <circle className="trend-point" cx={point.x} cy={point.y} r="4" key={`${point.date}-${point.value}`} />)}
       </svg>
-      <figcaption><span>earliest</span><span>latest · {formatValue(points[points.length - 1]?.value ?? 0)}</span></figcaption>
+      <figcaption><span>earliest</span><span>latest · {formatValue(latest?.value ?? 0)}{latestConfidence}</span></figcaption>
     </figure>
   );
 }
 
 function ReadinessTrend({ points }: { points: HistorySeriesPoint[] }) {
-  return <HistoryTrend points={points} label="Readiness" idPrefix="readiness" />;
+  return <HistoryTrend points={points} label="Readiness" idPrefix="readiness" showConfidence />;
 }
 
 function historyLensLabel(lens: HistoryLens): string {
@@ -338,6 +354,13 @@ export function Kr40Progress({
   const selectedHistory = historySeries(history, historyLens);
   const koreanHistory = metricPoints(history, "koreanRatio");
   const escapeHistory = metricPoints(history, "englishEscapes");
+  const readinessSignal = snapshot.readinessKnown
+    ? snapshot.readinessConfidence !== undefined
+      ? `${Math.round(snapshot.readinessConfidence * 100)}% confidence`
+      : "confidence pending"
+    : snapshot.hasEvidence
+      ? "unknown · awaiting enough signal"
+      : "unknown · awaiting baseline";
   const historyConfidenceNote = selectedHistory.confidenceKnown
     ? `${selectedHistory.confidenceKnown} observed checkpoint${selectedHistory.confidenceKnown === 1 ? " has" : "s have"} confidence metadata.`
     : "Confidence metadata is not recorded for this lens yet.";
@@ -354,7 +377,7 @@ export function Kr40Progress({
         <div className="view-header-reading tabular">
           <strong>{snapshot.readinessKnown ? `${snapshot.readiness}%` : "—"}</strong>
           <span>IW-FCV readiness</span>
-          <small>{snapshot.readinessKnown ? "derived score" : snapshot.hasEvidence ? "awaiting enough signal" : "awaiting baseline"}</small>
+          <small>{readinessSignal}</small>
         </div>
       </header>
 
@@ -372,15 +395,16 @@ export function Kr40Progress({
             const viewSkill = snapshot.skills.find((entry) => entry.label === SKILL_LABELS[skill]);
             const known = record?.known ?? viewSkill?.known ?? false;
             const score = known ? (record?.score ?? snapshot.domain.skills[skill]) : null;
-            const confidence = record?.confidence;
+            const confidence = record?.confidence ?? (viewSkill?.confidence === undefined ? undefined : viewSkill.confidence / 100);
+            const confidenceLabel = skillConfidenceLabel(known, confidence);
             return (
               <div className="skill-profile-row" key={skill}>
                 <div className="skill-profile-name"><strong>{SKILL_LABELS[skill]}</strong><small>{record?.evidenceCount ? `${record.evidenceCount} evidence events` : known ? "Projection score" : "No direct signal"}</small></div>
-                <div className="skill-profile-track" role={known ? "meter" : undefined} aria-label={`${SKILL_LABELS[skill]} score`} aria-valuemin={known ? 0 : undefined} aria-valuemax={known ? 100 : undefined} aria-valuenow={known ? score ?? 0 : undefined}>
+                <div className="skill-profile-track" role={known ? "meter" : undefined} aria-label={`${SKILL_LABELS[skill]} score`} aria-valuemin={known ? 0 : undefined} aria-valuemax={known ? 100 : undefined} aria-valuenow={known ? score ?? 0 : undefined} aria-valuetext={known ? `${score ?? 0} percent; ${confidenceLabel}` : undefined}>
                   <span style={{ width: `${score ?? 0}%` }} />
                 </div>
                 <strong className="skill-profile-score tabular">{score === null ? "—" : score}</strong>
-                <span className={`confidence-chip${confidence === undefined ? " confidence-pending" : ""}`}>{confidence === undefined ? "confidence pending" : `${Math.round(confidence * 100)}% confidence`}</span>
+                <span className={`confidence-chip${confidence === undefined || !known ? " confidence-pending" : ""}`}>{confidenceLabel}</span>
               </div>
             );
           })}
@@ -430,7 +454,7 @@ export function Kr40Progress({
         <div className="history-composition-grid">
           <div className="history-lens-panel" aria-labelledby="history-lens-heading">
             <div className="history-trend-heading"><span id="history-lens-heading">{historyLensLabel(historyLens)} history</span><small>{selectedHistory.total ? `${selectedHistory.points.length} observed · ${selectedHistory.unknown} unknown` : "No checkpoints loaded"}</small></div>
-            <HistoryTrend points={selectedHistory.points} label={historyLensLabel(historyLens)} idPrefix="selected-history" />
+            <HistoryTrend points={selectedHistory.points} label={historyLensLabel(historyLens)} idPrefix="selected-history" showConfidence />
             <p className="history-observation-note">{selectedHistory.total ? `${selectedHistory.unknown ? `${selectedHistory.unknown} checkpoint${selectedHistory.unknown === 1 ? " remains" : "s remain"} unknown or missing for this lens. ` : ""}${historyConfidenceNote} No interpolation is used.` : "History will appear after real checkpoint writes reach this workspace."}</p>
           </div>
           <div className="history-composition-side">

@@ -72,5 +72,5 @@ test("Day 1 bootstrap is idempotent and does not duplicate reference docs", asyn
   const conferenceContext = (await db.doc(`users/${uid}/conferenceContext/${CONFERENCE_CONTEXT_SEED.id}`).get()).data();
   assert.equal(conferenceContext?.contextId, CONFERENCE_CONTEXT_SEED.id);
   assert.equal(conferenceContext?.research?.project, "LS-Face");
-  assert.equal((await db.doc(`users/${uid}/bootstrap/day1-v1`).get()).data()?.status, "complete");
+  assert.equal((await db.doc(`users/${uid}/bootstrap/foundation-v2`).get()).data()?.status, "complete");
 });
