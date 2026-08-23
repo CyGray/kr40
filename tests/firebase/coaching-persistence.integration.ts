@@ -217,7 +217,7 @@ test("mission language, micro-bursts, and checkpoints persist without invented m
   }, db);
   const recognitionProgress = await getItemProgress(uid, recognitionItem, db);
   assert.equal(recognitionProgress.progress?.recognitionCount, 1);
-  assert.equal(recognitionProgress.progress?.productiveMastery, 0);
+  assert.equal(recognitionProgress.progress?.recallCount, 0);
   assert.notEqual(recognitionProgress.progress?.stage, "productive");
 
   const introducedItem = (await searchLanguageItems(uid, "전공하다", "lexeme", undefined, 5, db)).items[0]!.itemId;

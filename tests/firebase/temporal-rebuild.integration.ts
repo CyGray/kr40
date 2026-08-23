@@ -166,6 +166,16 @@ test("current getTodayPlan refreshes stale rollover and due-transition projectio
       dueAt: Timestamp.fromDate(new Date(Date.now() - 60_000)),
       lastEvidenceAt: Timestamp.fromDate(new Date(Date.now() - 86_400_000)),
     }),
+    // This is a Day 1 rollover test. A durable non-baseline session makes
+    // the requested plan an actual study day rather than the Day 0 baseline.
+    db.doc(`${userPath}/sessions/current-study-session`).set({
+      sessionId: "current-study-session",
+      type: "study",
+      strand: "study",
+      source: "pwa",
+      timestamp: Timestamp.fromDate(new Date(`${date}T01:00:00+08:00`)),
+      durationSec: 60,
+    }),
   ]);
 
   const plan = await getTodayPlan(uid, date, db);

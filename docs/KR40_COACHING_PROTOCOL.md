@@ -82,9 +82,9 @@ npx tsx --conditions=react-server scripts/bootstrap-day1-burst4-checkpoint.ts --
 
 The first command is dry-run. The apply command seeds missing foundation
 catalog documents, records a score-free Day 0 baseline completion marker if
-one is absent, and creates the exact pending retrieval checkpoint only if its
-fixed note ID is absent. It writes no evidence, session, mastery, readiness,
-or skill score.
+one is absent (or safely completes its otherwise-empty pending shell), and
+creates the exact pending retrieval checkpoint only if its fixed note ID is
+absent. It writes no evidence, session, mastery, readiness, or skill score.
 
 ## Recommended ChatGPT turn workflow
 

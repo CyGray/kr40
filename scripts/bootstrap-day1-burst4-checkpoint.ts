@@ -7,10 +7,12 @@
  *   npx tsx --conditions=react-server scripts/bootstrap-day1-burst4-checkpoint.ts --apply
  *
  * The script first runs the additive foundation seed, records a score-free
- * Day 0 baseline marker if absent, then creates the checkpoint only when its
- * fixed note ID is absent. It will not overwrite a coach-created checkpoint
- * with the same ID.
+ * Day 0 baseline marker if absent (or safely completes its empty pending
+ * shell), then creates the checkpoint only when its fixed note ID is absent.
+ * It will not overwrite a coach-created checkpoint with the same ID.
  */
+
+import { Timestamp, type DocumentSnapshot, type Firestore } from "firebase-admin/firestore";
 
 import { getFirebaseAdminDb } from "../src/lib/firebase/admin";
 import { coachingNoteRef, assertUserUid, userCollection } from "../src/lib/firebase/paths";
@@ -45,6 +47,71 @@ function argumentsAreSafe(argv: readonly string[]): boolean {
   return argv.every((argument) => argument === "--apply");
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * A previous operator may have reserved the fixed marker as a pending shell.
+ * It is safe to complete only when it contains no assessment observation at
+ * all; anything richer remains untouched and requires human review.
+ */
+function isRepairablePendingBaseline(value: Record<string, unknown>): boolean {
+  const scores = value.scores;
+  const evidenceIds = value.evidenceIds;
+  return value.type === "baseline" &&
+    value.status === "pending" &&
+    (!isRecord(scores) || Object.keys(scores).length === 0) &&
+    (evidenceIds === undefined || (Array.isArray(evidenceIds) && evidenceIds.length === 0)) &&
+    value.overallScore === undefined &&
+    value.sessionId === undefined;
+}
+
+async function ensureDayZeroBaseline(
+  db: Firestore,
+  existing: DocumentSnapshot,
+  uid: string,
+): Promise<Record<string, unknown>> {
+  if (!existing.exists) {
+    return recordConversationAssessment(uid, {
+      idempotencyKey: BASELINE_IDEMPOTENCY_KEY,
+      assessmentId: BASELINE_ASSESSMENT_ID,
+      type: "baseline",
+      scores: {},
+      notes: "Historical Day 0 baseline completed before item-bound catalog support; no rubric score inferred.",
+      source: "assessment",
+      timestamp: CHECKPOINT_TIMESTAMP,
+    }, db);
+  }
+
+  const existingData = existing.data() ?? {};
+  if (existingData.type === "baseline" && existingData.status === "completed") {
+    return { applied: false, reason: "baseline marker already completed" };
+  }
+  if (!isRepairablePendingBaseline(existingData)) {
+    throw new Error("Existing fixed baseline marker is not a safe score-free pending marker");
+  }
+
+  await db.runTransaction(async (transaction) => {
+    const current = await transaction.get(existing.ref);
+    const currentData = current.data() ?? {};
+    if (currentData.type === "baseline" && currentData.status === "completed") return;
+    if (!isRepairablePendingBaseline(currentData)) {
+      throw new Error("Existing fixed baseline marker changed before safe completion");
+    }
+    const completedAt = currentData.startedAt instanceof Timestamp
+      ? currentData.startedAt
+      : Timestamp.fromDate(new Date(CHECKPOINT_TIMESTAMP));
+    transaction.set(existing.ref, {
+      status: "completed",
+      completedAt,
+      evidenceIds: [],
+      updatedAt: Timestamp.now(),
+    }, { merge: true });
+  });
+  return { applied: true, reason: "completed an inert score-free baseline marker" };
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (!argumentsAreSafe(argv)) {
@@ -57,7 +124,7 @@ async function main(): Promise<void> {
       mode: "dry-run",
       uid,
       noteId: NOTE_ID,
-      operation: "seed foundation catalog, record score-free Day 0 baseline marker, then create the known Day 1 Burst 4 checkpoint if absent",
+      operation: "seed foundation catalog, record or safely complete a score-free Day 0 baseline marker, then create the known Day 1 Burst 4 checkpoint if absent",
       writesEvidence: 0,
       writesSessions: 0,
       writesScores: 0,
@@ -71,17 +138,7 @@ async function main(): Promise<void> {
     userCollection(db, uid, "assessments").doc(BASELINE_ASSESSMENT_ID).get(),
   ]);
   const seed = await seedKr40Day1(uid, db);
-  const baseline = existingBaseline.exists
-    ? { applied: false, reason: "baseline marker already exists" }
-    : await recordConversationAssessment(uid, {
-      idempotencyKey: BASELINE_IDEMPOTENCY_KEY,
-      assessmentId: BASELINE_ASSESSMENT_ID,
-      type: "baseline",
-      scores: {},
-      notes: "Historical Day 0 baseline completed before item-bound catalog support; no rubric score inferred.",
-      source: "assessment",
-      timestamp: CHECKPOINT_TIMESTAMP,
-    }, db);
+  const baseline = await ensureDayZeroBaseline(db, existingBaseline, uid);
   if (existingCheckpoint.exists) {
     console.log(JSON.stringify({
       mode: "apply",

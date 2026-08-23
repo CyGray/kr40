@@ -2095,18 +2095,11 @@ async function claimAssessmentOperation(
   payloadHash: string,
   assessmentReference: DocumentReference,
   reservation: RecordLike,
-  requiredSessionReference?: DocumentReference,
 ): Promise<{ duplicate: boolean; envelope: OperationEnvelope }> {
   const idempotency = idempotencyRef(firestore, uid, key);
   return firestore.runTransaction(async (transaction) => {
     const idempotencySnapshot = await transaction.get(idempotency);
     const assessmentSnapshot = await transaction.get(assessmentReference);
-    const requiredSessionSnapshot = requiredSessionReference
-      ? await transaction.get(requiredSessionReference)
-      : undefined;
-    if (requiredSessionReference && !requiredSessionSnapshot?.exists) {
-      throw new Error("Invalid sessionId: learning session not found");
-    }
     let envelope: OperationEnvelope;
     if (idempotencySnapshot.exists) {
       envelope = readEnvelope(idempotencySnapshot.data(), operation, payloadHash);
@@ -2227,9 +2220,8 @@ async function recordAssessment(
     : timestamp;
   if (completedAt && Date.parse(completedAt) < Date.parse(effectiveTimestamp)) throw new Error("Invalid completedAt");
   const sessionChildKey = input.metrics ? deterministicSubkey(key, "session", 0) : undefined;
-  const requiredSessionReference = !input.metrics && sessionIdInput
-    ? sessionRef(firestore, safeUid, sessionIdInput)
-    : undefined;
+  // A stable burst ID may be attached to assessment evidence before the burst
+  // is finalized. It is an auditable bounded reference, not a prerequisite.
   if (sessionIdInput && sessionChildKey) {
     const existingSession = await sessionRef(firestore, safeUid, sessionIdInput).get();
     if (existingSession.exists) {
@@ -2257,7 +2249,6 @@ async function recordAssessment(
     payloadHash,
     assessmentReference,
     reservation,
-    requiredSessionReference,
   );
   if (claim.duplicate) {
     const duplicate = claim.envelope.result as unknown as AssessmentObservationResult | undefined;
@@ -2315,6 +2306,7 @@ async function recordAssessment(
   }
 
   const recordedAt = new Date().toISOString();
+  const assessmentOverallScore = overallScore(scores);
   const assessmentData: RecordLike = {
     assessmentId,
     idempotencyKey: key,
@@ -2325,7 +2317,7 @@ async function recordAssessment(
     source: input.source,
     scores,
     evidenceIds: evidence.map((item) => item.evidenceId),
-    overallScore: overallScore(scores),
+    ...(assessmentOverallScore !== undefined ? { overallScore: assessmentOverallScore } : {}),
     bossBattle,
     status: "completed",
     createdAt: Timestamp.fromDate(new Date(recordedAt)),
@@ -2341,7 +2333,7 @@ async function recordAssessment(
     assessmentId,
     evidenceIds: evidence.map((item) => item.evidenceId),
     ...(sessionId ? { sessionId } : {}),
-    ...(overallScore(scores) !== undefined ? { overallScore: overallScore(scores) } : {}),
+    ...(assessmentOverallScore !== undefined ? { overallScore: assessmentOverallScore } : {}),
     recordedAt,
   };
   await completeAssessmentOperation(

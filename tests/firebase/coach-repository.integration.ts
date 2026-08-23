@@ -168,16 +168,26 @@ test("coach repository exposes joined reads and idempotent observable writes", a
   assert.equal(reviewEvidence.data()?.source, "pwa");
   assert.equal(reviewEvidence.data()?.timestamp?.toDate().toISOString(), reviewInput.timestamp);
 
-  const missingReviewSessionKey = "coach-review-missing-session-001";
-  await assert.rejects(
-    () => recordReviewResults(uid, {
-      ...reviewInput,
-      idempotencyKey: missingReviewSessionKey,
-      sessionId: "missing-review-session",
-    }, db),
-    /learning session not found/,
-  );
-  assert.equal((await db.doc(`users/${uid}/idempotency/${missingReviewSessionKey}`).get()).exists, false);
+  const pendingReviewSessionKey = "coach-review-pending-session-001";
+  const pendingReview = await recordReviewResults(uid, {
+    ...reviewInput,
+    idempotencyKey: pendingReviewSessionKey,
+    sessionId: "pending-review-session",
+  }, db);
+  assert.equal(pendingReview.duplicate, false);
+  const pendingReviewEvidence = await db.doc(`users/${uid}/evidence/${pendingReview.evidence[0]!.evidenceId}`).get();
+  assert.equal(pendingReviewEvidence.data()?.sessionId, "pending-review-session");
+  assert.equal((await db.doc(`users/${uid}/idempotency/${pendingReviewSessionKey}`).get()).exists, true);
+  const finalizedPendingReviewSession = await recordLearningSession(uid, {
+    idempotencyKey: "coach-session-finalize-pending-review-001",
+    sessionId: "pending-review-session",
+    type: "review",
+    strand: "study",
+    source: "chatgpt_mcp",
+    timestamp: "2026-08-22T01:06:00.000Z",
+    durationSec: 300,
+  }, db);
+  assert.equal(finalizedPendingReviewSession.sessionId, "pending-review-session");
 
   const resumableReviewInput = {
     ...reviewInput,
@@ -322,30 +332,30 @@ test("coach repository exposes joined reads and idempotent observable writes", a
   const evidenceAfterMissingBatch = await db.collection(`users/${uid}/evidence`).get();
   assert.equal(evidenceAfterMissingBatch.size, evidenceAfterBatch.size);
   assert.equal((await db.doc(`users/${uid}/idempotency/${missingBatchKey}`).get()).exists, false);
-  const missingRootSessionBatchKey = "coach-evidence-batch-missing-session-001";
-  await assert.rejects(
-    () => recordEvidenceBatch(uid, {
-      ...batchInput,
-      idempotencyKey: missingRootSessionBatchKey,
-      sessionId: "missing-learning-session",
-      items: [batchInput.items[0]],
-    }, db),
-    /learning session not found/,
-  );
-  assert.equal((await db.collection(`users/${uid}/evidence`).get()).size, evidenceAfterBatch.size);
-  assert.equal((await db.doc(`users/${uid}/idempotency/${missingRootSessionBatchKey}`).get()).exists, false);
-  const missingItemSessionBatchKey = "coach-evidence-batch-missing-item-session-001";
-  await assert.rejects(
-    () => recordEvidenceBatch(uid, {
-      ...batchInput,
-      idempotencyKey: missingItemSessionBatchKey,
-      sessionId: undefined,
-      items: [{ ...batchInput.items[0], sessionId: "missing-learning-session" }],
-    }, db),
-    /learning session not found/,
-  );
-  assert.equal((await db.collection(`users/${uid}/evidence`).get()).size, evidenceAfterBatch.size);
-  assert.equal((await db.doc(`users/${uid}/idempotency/${missingItemSessionBatchKey}`).get()).exists, false);
+  const pendingRootSessionBatchKey = "coach-evidence-batch-pending-session-001";
+  const pendingRootSessionBatch = await recordEvidenceBatch(uid, {
+    ...batchInput,
+    idempotencyKey: pendingRootSessionBatchKey,
+    sessionId: "pending-learning-session",
+    items: [batchInput.items[0]],
+  }, db);
+  assert.equal(pendingRootSessionBatch.duplicate, false);
+  const pendingRootSessionEvidence = await db.doc(`users/${uid}/evidence/${pendingRootSessionBatch.evidence[0]!.evidenceId}`).get();
+  assert.equal(pendingRootSessionEvidence.data()?.sessionId, "pending-learning-session");
+  assert.equal((await db.collection(`users/${uid}/evidence`).get()).size, evidenceAfterBatch.size + 1);
+  assert.equal((await db.doc(`users/${uid}/idempotency/${pendingRootSessionBatchKey}`).get()).exists, true);
+  const pendingItemSessionBatchKey = "coach-evidence-batch-pending-item-session-001";
+  const pendingItemSessionBatch = await recordEvidenceBatch(uid, {
+    ...batchInput,
+    idempotencyKey: pendingItemSessionBatchKey,
+    sessionId: undefined,
+    items: [{ ...batchInput.items[0], sessionId: "pending-learning-session" }],
+  }, db);
+  assert.equal(pendingItemSessionBatch.duplicate, false);
+  const pendingItemSessionEvidence = await db.doc(`users/${uid}/evidence/${pendingItemSessionBatch.evidence[0]!.evidenceId}`).get();
+  assert.equal(pendingItemSessionEvidence.data()?.sessionId, "pending-learning-session");
+  assert.equal((await db.collection(`users/${uid}/evidence`).get()).size, evidenceAfterBatch.size + 2);
+  assert.equal((await db.doc(`users/${uid}/idempotency/${pendingItemSessionBatchKey}`).get()).exists, true);
   const batchProgress = await getItemProgress(uid, "day1-research", db);
   assert.ok((batchProgress.progress?.recallCount ?? 0) >= 1);
 
@@ -361,17 +371,17 @@ test("coach repository exposes joined reads and idempotent observable writes", a
     scores: { comprehension: 80, responseQuality: 75, repairAbility: 70 },
     metrics: { durationSec: 900, koreanRatio: 0.75, repairAttempts: 2, successfulRepairs: 2 },
   };
-  const missingAssessmentSessionKey = "coach-assessment-missing-session-001";
-  await assert.rejects(
-    () => recordConversationAssessment(uid, {
-      ...assessmentInput,
-      idempotencyKey: missingAssessmentSessionKey,
-      sessionId: "missing-learning-session",
-      metrics: undefined,
-    }, db),
-    /learning session not found/,
-  );
-  assert.equal((await db.doc(`users/${uid}/idempotency/${missingAssessmentSessionKey}`).get()).exists, false);
+  const pendingAssessmentSessionKey = "coach-assessment-pending-session-001";
+  const pendingAssessment = await recordConversationAssessment(uid, {
+    ...assessmentInput,
+    idempotencyKey: pendingAssessmentSessionKey,
+    sessionId: "pending-assessment-session",
+    metrics: undefined,
+  }, db);
+  assert.equal(pendingAssessment.duplicate, false);
+  const pendingAssessmentDocument = await db.doc(`users/${uid}/assessments/${pendingAssessment.assessmentId}`).get();
+  assert.equal(pendingAssessmentDocument.data()?.sessionId, "pending-assessment-session");
+  assert.equal((await db.doc(`users/${uid}/idempotency/${pendingAssessmentSessionKey}`).get()).exists, true);
   const assessment = await recordConversationAssessment(uid, assessmentInput, db);
   const duplicateAssessment = await recordConversationAssessment(uid, {
     ...assessmentInput,
@@ -700,8 +710,8 @@ test("coach historical due and targets stop at Manila mission-day cutoff", async
   const db = getFirestore(app);
   const uid = "coach-manila-cutoff-user";
   const date = "2026-08-22";
-  const beforeItemId = "manila-boundary-before";
-  const tomorrowItemId = "manila-boundary-tomorrow";
+  const beforeItemId = "00-manila-boundary-before";
+  const tomorrowItemId = "00-manila-boundary-tomorrow";
 
   await seedKr40Day1(uid, db);
   const boundaryBatch = db.batch();
