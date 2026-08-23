@@ -1,7 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 import type {
-  getLearningSnapshot,
   getTodayPlan,
   recordEvidence,
   recordLearningSession,
@@ -17,13 +16,21 @@ import type {
   getSkillBreakdown,
   recordBossBattle,
   recordConversationAssessment,
+  recordEvidenceBatch,
   recordReviewResults,
   searchLanguageItems,
   AssessmentObservationInput,
+  EvidenceBatchInput,
   ReviewResultsInput,
 } from "../lib/firebase/coach-repository";
+import type { getLearningSnapshot as getCoachLearningSnapshot } from "../lib/firebase/coach-repository";
 import { getMcpUserUid } from "../server/mcp-auth";
 import { isRetryIntegrityConflict, isRetryIntegrityInput } from "../server/retry-integrity";
+import {
+  createRetryReceiptCache,
+} from "../server/retry-receipt";
+
+export { RETRY_RECEIPT_MAX_ENTRIES, RETRY_RECEIPT_TTL_MS } from "../server/retry-receipt";
 import {
   getLearningSnapshotSchema,
   getTodayPlanSchema,
@@ -34,12 +41,12 @@ import {
   getRecentSessionsSchema,
   getSkillBreakdownSchema,
   recordEvidenceSchema,
+  recordEvidenceBatchSchema,
   recordBossBattleSchema,
   recordConversationAssessmentSchema,
   recordLearningSessionSchema,
   recordReviewResultsSchema,
   searchLanguageItemsSchema,
-  timestampOrNow,
   type GetConferenceContextInput,
   type GetDueItemsInput,
   type GetItemProgressInput,
@@ -51,16 +58,26 @@ import {
   type RecordBossBattleInput,
   type RecordConversationAssessmentInput,
   type RecordEvidenceInput,
+  type RecordEvidenceBatchInput,
   type RecordLearningSessionInput,
   type RecordReviewResultsInput,
   type SearchLanguageItemsInput,
 } from "./schemas";
 
+// Lower repositories hash timestamp for single writes. Keep first server
+// receipt time per retry key so changing wall clock cannot create a conflict.
+const receiptCache = createRetryReceiptCache();
+
+function serverReceiptTimestamp(operation: string, idempotencyKey: string): string {
+  return receiptCache.get(operation, idempotencyKey);
+}
+
 export type McpToolDependencies = {
-  getLearningSnapshot: typeof getLearningSnapshot;
+  getLearningSnapshot: typeof getCoachLearningSnapshot;
   getTodayPlan: typeof getTodayPlan;
   recordLearningSession: typeof recordLearningSession;
   recordEvidence: typeof recordEvidence;
+  recordEvidenceBatch: typeof recordEvidenceBatch;
   getDueItems: typeof getDueItems;
   getItemProgress: typeof getItemProgress;
   searchLanguageItems: typeof searchLanguageItems;
@@ -74,14 +91,16 @@ export type McpToolDependencies = {
 };
 
 const defaultDependencies: McpToolDependencies = {
-  getLearningSnapshot: (...args: Parameters<typeof getLearningSnapshot>) =>
-    import("../lib/firebase/repository").then(({ getLearningSnapshot: fn }) => fn(...args)),
+  getLearningSnapshot: (...args: Parameters<typeof getCoachLearningSnapshot>) =>
+    import("../lib/firebase/coach-repository").then(({ getLearningSnapshot: fn }) => fn(...args)),
   getTodayPlan: (...args: Parameters<typeof getTodayPlan>) =>
     import("../lib/firebase/repository").then(({ getTodayPlan: fn }) => fn(...args)),
   recordLearningSession: (...args: Parameters<typeof recordLearningSession>) =>
     import("../lib/firebase/repository").then(({ recordLearningSession: fn }) => fn(...args)),
   recordEvidence: (...args: Parameters<typeof recordEvidence>) =>
     import("../lib/firebase/repository").then(({ recordEvidence: fn }) => fn(...args)),
+  recordEvidenceBatch: (...args: Parameters<typeof recordEvidenceBatch>) =>
+    import("../lib/firebase/coach-repository").then(({ recordEvidenceBatch: fn }) => fn(...args)),
   getDueItems: (...args: Parameters<typeof getDueItems>) =>
     import("../lib/firebase/coach-repository").then(({ getDueItems: fn }) => fn(...args)),
   getItemProgress: (...args: Parameters<typeof getItemProgress>) =>
@@ -158,7 +177,7 @@ export async function runRecordLearningSession(
     const repositoryInput: LearningSessionInput = {
       ...input,
       source: "chatgpt_mcp",
-      timestamp: timestampOrNow(input.timestamp),
+      timestamp: serverReceiptTimestamp("session", input.idempotencyKey),
     };
     return jsonResult(await dependencies.recordLearningSession(getMcpUserUid(), repositoryInput));
   } catch (error) {
@@ -175,9 +194,28 @@ export async function runRecordEvidence(
     const repositoryInput: EvidenceInput = {
       ...input,
       source: "chatgpt_mcp",
-      timestamp: timestampOrNow(input.timestamp),
+      timestamp: serverReceiptTimestamp("evidence", input.idempotencyKey),
     };
     return jsonResult(await dependencies.recordEvidence(getMcpUserUid(), repositoryInput));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runRecordEvidenceBatch(
+  args: RecordEvidenceBatchInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = recordEvidenceBatchSchema.parse(args);
+    const repositoryInput: EvidenceBatchInput = {
+      idempotencyKey: input.idempotencyKey,
+      sessionId: input.sessionId,
+      items: input.items,
+      source: "chatgpt_mcp",
+      timestamp: serverReceiptTimestamp("evidence-batch", input.idempotencyKey),
+    };
+    return jsonResult(await dependencies.recordEvidenceBatch(getMcpUserUid(), repositoryInput));
   } catch (error) {
     return errorResult(error);
   }
@@ -189,7 +227,7 @@ export async function runGetDueItems(
 ): Promise<CallToolResult> {
   try {
     const input = getDueItemsSchema.parse(args);
-    return jsonResult(await dependencies.getDueItems(getMcpUserUid(), input.asOf, input.limit));
+    return jsonResult(await dependencies.getDueItems(getMcpUserUid(), undefined, input.limit));
   } catch (error) {
     return errorResult(error);
   }
@@ -283,7 +321,7 @@ export async function runRecordReviewResults(
     const repositoryInput: ReviewResultsInput = {
       ...input,
       source: "chatgpt_mcp",
-      timestamp: timestampOrNow(input.timestamp),
+      timestamp: serverReceiptTimestamp("reviews", input.idempotencyKey),
     };
     return jsonResult(await dependencies.recordReviewResults(getMcpUserUid(), repositoryInput));
   } catch (error) {
@@ -300,7 +338,7 @@ export async function runRecordConversationAssessment(
     const repositoryInput: AssessmentObservationInput = {
       ...input,
       source: "chatgpt_mcp",
-      timestamp: timestampOrNow(input.timestamp),
+      timestamp: serverReceiptTimestamp("conversation-assessment", input.idempotencyKey),
     };
     return jsonResult(await dependencies.recordConversationAssessment(getMcpUserUid(), repositoryInput));
   } catch (error) {
@@ -317,7 +355,7 @@ export async function runRecordBossBattle(
     const repositoryInput: AssessmentObservationInput = {
       ...input,
       source: "chatgpt_mcp",
-      timestamp: timestampOrNow(input.timestamp),
+      timestamp: serverReceiptTimestamp("boss-battle", input.idempotencyKey),
     };
     return jsonResult(await dependencies.recordBossBattle(getMcpUserUid(), repositoryInput));
   } catch (error) {

@@ -11,6 +11,7 @@ import {
   getTodayPlanSchema,
   recordBossBattleSchema,
   recordConversationAssessmentSchema,
+  recordEvidenceBatchSchema,
   recordEvidenceToolSchema,
   recordLearningSessionToolSchema,
   recordReviewResultsSchema,
@@ -27,6 +28,7 @@ import {
   runGetTodayPlan,
   runRecordBossBattle,
   runRecordConversationAssessment,
+  runRecordEvidenceBatch,
   runRecordEvidence,
   runRecordLearningSession,
   runRecordReviewResults,
@@ -38,7 +40,7 @@ export function registerMcpTools(server: McpServer): void {
     "get_learning_snapshot",
     {
       title: "Get KR40 learning snapshot",
-      description: "Read current KR40 summary, today plan, and today activity progress.",
+      description: "Use when starting or resuming coaching: return compact phase, derived skill scores/confidence, explicit null/unknown skill state, weakest areas, today strands, next-best action with reasons, due summary, recent wins/failures, targets, conference priorities, conversation metrics, and upcoming boss. Do not use for raw Firestore or full item dumps; read-only, evidence-derived output.",
       inputSchema: getLearningSnapshotSchema,
       annotations: {
         readOnlyHint: true,
@@ -54,7 +56,7 @@ export function registerMcpTools(server: McpServer): void {
     "get_today_plan",
     {
       title: "Get KR40 today plan",
-      description: "Read executable KR40 plan and activity progress for one date.",
+      description: "Use when choosing executable work for one mission date: return Four-Strands activities, targets, minimums, progress, and deterministic reasons. Do not use to record completion or change planning state; read-only and server-derived.",
       inputSchema: getTodayPlanSchema,
       annotations: {
         readOnlyHint: true,
@@ -70,7 +72,7 @@ export function registerMcpTools(server: McpServer): void {
     "record_learning_session",
     {
       title: "Record KR40 learning session",
-      description: "Append one auditable learning-session record; retries are idempotent.",
+      description: "Use after one practice session to record duration and observable metrics; retry with same idempotency key is safe. Do not use to set mastery, readiness, skill scores, or arbitrary identity/path; source is server-owned and timestamp is validated.",
       inputSchema: recordLearningSessionToolSchema,
       annotations: {
         readOnlyHint: false,
@@ -86,7 +88,7 @@ export function registerMcpTools(server: McpServer): void {
     "record_evidence",
     {
       title: "Record KR40 learning evidence",
-      description: "Append observable evidence and derive item progress transactionally; retries are idempotent.",
+      description: "Use for one observed language event (recognition, recall, production, listening, fluency, or repair); server derives result and progress, retries are idempotent. Do not use to assign mastery/readiness/skill scores or write arbitrary item paths; source is server-owned and timestamp is validated.",
       inputSchema: recordEvidenceToolSchema,
       annotations: {
         readOnlyHint: false,
@@ -99,10 +101,21 @@ export function registerMcpTools(server: McpServer): void {
   );
 
   server.registerTool(
+    "record_evidence_batch",
+    {
+      title: "Record KR40 evidence batch",
+      description: "Use when one coaching turn yields multiple observable evidence events (maximum 50): commit whole batch atomically, validate all item IDs first, and rebuild projection once. Do not use to set mastery/readiness/skill scores or write arbitrary paths; MCP owns source, timestamp, and retry identity.",
+      inputSchema: recordEvidenceBatchSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (args) => runRecordEvidenceBatch(args),
+  );
+
+  server.registerTool(
     "get_due_items",
     {
       title: "Get KR40 due learning items",
-      description: "Return only items whose review dueAt is at or before asOf, joined with Korean item text and safe progress counters.",
+      description: "Use when selecting current review work: return a bounded server-time due queue with Korean text and safe derived progress. Do not use for historical replay or to mutate due dates, progress, scores, or Firestore paths; read-only.",
       inputSchema: getDueItemsSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -113,7 +126,7 @@ export function registerMcpTools(server: McpServer): void {
     "get_item_progress",
     {
       title: "Get KR40 item progress",
-      description: "Read one first-class lexeme, chunk, or grammar item with its derived receptive, productive, automaticity, stage, and review state.",
+      description: "Use when coaching one known lexeme, chunk, or grammar item: read its text and derived receptive/productive/automaticity and review state. Do not use for arbitrary document reads or score writes; read-only.",
       inputSchema: getItemProgressSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -124,7 +137,7 @@ export function registerMcpTools(server: McpServer): void {
     "search_language_items",
     {
       title: "Search KR40 language items",
-      description: "Search Korean, English, tags, and item type; return safe item DTOs with derived progress when present.",
+      description: "Use when finding bounded mission language by Korean/English text, tag, or item type; return safe item DTOs and derived progress. Do not use as unrestricted Firestore search or to change item content/progress; read-only.",
       inputSchema: searchLanguageItemsSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -135,7 +148,7 @@ export function registerMcpTools(server: McpServer): void {
     "get_recent_sessions",
     {
       title: "Get recent KR40 sessions",
-      description: "Return recent auditable practice sessions and observable metrics without idempotency internals.",
+      description: "Use when reviewing recent practice evidence: return bounded sessions and observable metrics without retry internals. Do not use to edit sessions, infer direct scores, or read arbitrary paths; read-only.",
       inputSchema: getRecentSessionsSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -146,7 +159,7 @@ export function registerMcpTools(server: McpServer): void {
     "get_skill_breakdown",
     {
       title: "Get KR40 skill breakdown",
-      description: "Read seven evidence-derived mission skills, confidence, weakest areas, readiness breakdown, momentum, and productive counts.",
+      description: "Use when coaching from skill-level progress: read seven evidence-derived skills, confidence, explicit unknown state, compact evidence/session counts, signal categories/summaries, weakest areas, readiness breakdown, momentum, and productive counts. Do not use to assign or override any score; read-only.",
       inputSchema: getSkillBreakdownSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -157,7 +170,7 @@ export function registerMcpTools(server: McpServer): void {
     "get_milestone_progress",
     {
       title: "Get KR40 milestone progress",
-      description: "Read canonical Day 1–40 boss-battle checkpoints and recorded assessment observations; no score mutation is possible.",
+      description: "Use when checking milestone readiness or selecting the next boss battle: read canonical Day 1–40 checkpoints and recorded observations. Do not use to mark a battle complete or mutate derived scores; read-only.",
       inputSchema: getMilestoneProgressSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -168,7 +181,7 @@ export function registerMcpTools(server: McpServer): void {
     "get_conference_context",
     {
       title: "Get KR40 conference context",
-      description: "Read safe personal conference context and active professor, research, IW-FCV, and repair scenarios for conversation practice.",
+      description: "Use when planning professor, research, networking, or repair practice: read sanitized conference context and active scenarios. Do not use for arbitrary personal-data or Firestore reads, and do not mutate context; read-only.",
       inputSchema: getConferenceContextSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -179,7 +192,7 @@ export function registerMcpTools(server: McpServer): void {
     "record_review_results",
     {
       title: "Record KR40 review results",
-      description: "Append a bounded batch of observable item review events using one idempotency key; result and progress remain deterministic and server-derived.",
+      description: "Use for bounded review observations tied to existing items; one idempotency key makes retries safe and progress remains deterministic/server-derived. Do not use to set scores, due dates, or arbitrary item IDs; source is server-owned and timestamp is validated.",
       inputSchema: recordReviewResultsSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -190,7 +203,7 @@ export function registerMcpTools(server: McpServer): void {
     "record_conversation_assessment",
     {
       title: "Record KR40 conversation assessment",
-      description: "Store rubric observations and emit matching evidence events; never writes mastery, readiness, or skill scores directly.",
+      description: "Use after one coached conversation to store rubric observations and matching evidence/session metrics; writes are evidence-first, idempotent, and safe to resume after an interrupted attempt. Do not use to assign mastery, readiness, or skill scores; only observable rubric evidence is accepted.",
       inputSchema: recordConversationAssessmentSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -201,7 +214,7 @@ export function registerMcpTools(server: McpServer): void {
     "record_boss_battle",
     {
       title: "Record KR40 boss battle",
-      description: "Record one canonical milestone observation, optionally with session metrics, and emit evidence for projection without mutating derived scores directly.",
+      description: "Use after one canonical Day 1–40 milestone simulation to store observable rubric evidence and optional metrics. Do not use for arbitrary assessments or direct mastery/readiness/skill-score writes; retries are idempotent.",
       inputSchema: recordBossBattleSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -211,7 +224,7 @@ export function registerMcpTools(server: McpServer): void {
 
 export function createKr40McpServer(): McpServer {
   const server = new McpServer(
-    { name: "kr40", version: "0.5.0" },
+    { name: "kr40", version: "1.0.0" },
     { capabilities: { tools: {} } },
   );
   registerMcpTools(server);

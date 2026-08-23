@@ -33,10 +33,22 @@ test("occurredAt accepts mission timezone edge grace and rejects arbitrary dates
 test("PWA maps retry conflicts to safe HTTP 409", async () => {
   const response = pwaAuthOrServerError(new RetryIntegrityConflictError(), "fallback");
   assert.equal(response.status, 409);
+  assert.equal(response.headers.get("Cache-Control"), "no-store, max-age=0");
+  assert.equal(response.headers.get("Vary"), "Authorization");
   assert.deepEqual(await response.json(), {
     error: "Idempotency key payload conflict",
     code: "retry_integrity_conflict",
   });
+});
+
+test("PWA hides unknown backend details behind no-store fallback", async () => {
+  const response = pwaAuthOrServerError(
+    new Error("PERMISSION_DENIED users/owner/idempotency/private-token"),
+    "KR40 learner export unavailable",
+  );
+  assert.equal(response.status, 500);
+  assert.deepEqual(await response.json(), { error: "KR40 learner export unavailable" });
+  assert.equal(response.headers.get("Cache-Control"), "no-store, max-age=0");
 });
 
 test("MCP exposes typed retry conflict but sanitizes unknown backend errors", async () => {

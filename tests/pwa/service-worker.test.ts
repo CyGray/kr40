@@ -54,7 +54,7 @@ test("service worker rejects private routes, credentials, writes, and private re
   const policy = loadServiceWorkerPolicy();
   const sameOrigin = new URL("https://kr40.test/");
 
-  for (const pathname of ["/api", "/api/learning/snapshot", "/mcp", "/mcp/tools"]) {
+  for (const pathname of ["/api", "/api/learning/snapshot", "/mcp", "/mcp/tools", "/auth", "/oauth/token", "/login"]) {
     assert.equal(policy.isNeverCachePath(pathname), true, pathname);
     assert.equal(policy.isSafeRequest(request(pathname), new URL(`https://kr40.test${pathname}`)), false, pathname);
   }
@@ -68,10 +68,15 @@ test("service worker rejects private routes, credentials, writes, and private re
     false,
   );
   assert.equal(
+    policy.isSafeRequest(request("/", { headers: { Cookie: "session=secret" } }), sameOrigin),
+    false,
+  );
+  assert.equal(
     policy.isSafeRequest(request("/", { method: "GET" }), new URL("https://other.test/")),
     false,
   );
   assert.equal(policy.isSafeRequest(request("/"), sameOrigin), true);
+  assert.equal(policy.isSafeRequest(request("/?token=secret"), new URL("https://kr40.test/?token=secret")), false);
 
   assert.equal(
     policy.isCacheableResponse(new Response("private", { headers: { "Cache-Control": "private" } })),
@@ -79,6 +84,14 @@ test("service worker rejects private routes, credentials, writes, and private re
   );
   assert.equal(
     policy.isCacheableResponse(new Response("secret", { headers: { "Cache-Control": "no-store" } })),
+    false,
+  );
+  assert.equal(
+    policy.isCacheableResponse(new Response("secret", { headers: { "Set-Cookie": "session=secret" } })),
+    false,
+  );
+  assert.equal(
+    policy.isCacheableResponse(new Response("secret", { headers: { Vary: "Authorization" } })),
     false,
   );
   assert.equal(policy.isCacheableResponse(new Response("safe")), true);

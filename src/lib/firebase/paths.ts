@@ -61,6 +61,16 @@ export function dailyLogPath(uid: string, date: string): string {
   return `${userPath(uid)}/dailyLogs/${assertDateKey(date)}`;
 }
 
+/** Immutable-by-default daily derived history; one document per mission date. */
+export function checkpointPath(uid: string, date: string): string {
+  return `${userPath(uid)}/checkpoints/${assertDateKey(date)}`;
+}
+
+/** Explicit alias for callers that name this record a daily checkpoint. */
+export const dailyCheckpointPath = checkpointPath;
+export const dailyCheckpointsPath = checkpointPath;
+export const dailyLearnerCheckpointPath = checkpointPath;
+
 export function sessionPath(uid: string, sessionId: string): string {
   return `${userPath(uid)}/sessions/${assertDocumentId(sessionId, "session ID")}`;
 }
@@ -99,6 +109,14 @@ export function dailyLogRef(db: Firestore, uid: string, date: string): DocumentR
   return db.doc(dailyLogPath(uid, date));
 }
 
+export function checkpointRef(db: Firestore, uid: string, date: string): DocumentReference {
+  return db.doc(checkpointPath(uid, date));
+}
+
+export const dailyCheckpointRef = checkpointRef;
+export const dailyCheckpointsRef = checkpointRef;
+export const dailyLearnerCheckpointRef = checkpointRef;
+
 export function sessionRef(db: Firestore, uid: string, sessionId: string): DocumentReference {
   return db.doc(sessionPath(uid, sessionId));
 }
@@ -122,7 +140,19 @@ export function idempotencyRef(db: Firestore, uid: string, key: string): Documen
 export function userCollection<T = Record<string, unknown>>(
   db: Firestore,
   uid: string,
-  collectionName: "languageItems" | "evidence" | "itemProgress" | "sessions" | "dailyLogs" | "assessments" | "scenarios" | "curriculum",
+  collectionName: "languageItems" | "evidence" | "itemProgress" | "sessions" | "dailyLogs" | "checkpoints" | "assessments" | "scenarios" | "curriculum",
 ): CollectionReference<T> {
   return db.collection(`${userPath(uid)}/${collectionName}`) as CollectionReference<T>;
 }
+
+export function checkpointsCollection<T = Record<string, unknown>>(
+  db: Firestore,
+  uid: string,
+): CollectionReference<T> {
+  return userCollection<T>(db, uid, "checkpoints");
+}
+
+export const dailyCheckpointsCollection = checkpointsCollection;
+export const checkpointCollection = checkpointsCollection;
+export const dailyCheckpointCollection = checkpointsCollection;
+export const dailyLearnerCheckpointCollection = checkpointsCollection;

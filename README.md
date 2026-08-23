@@ -1,40 +1,44 @@
-# KR40 v0.5
+# KR40 v1.0.0 production runbook
 
-KR40 is Kyle's mobile-first Korean-learning PWA for the 40-day mission ending at IW-FCV 2026. It optimizes for useful conversations with Korean professors and researchers: self-introduction, university and research talk, repair language, networking, and LS-Face explanation.
+KR40 is Kyle's mobile-first Korean-learning PWA for the 40-day mission ending at IW-FCV 2026. It is tuned for useful conversations with Korean professors and researchers: introductions, university and research talk, repair language, networking, and a fact-safe LS-Face explanation.
 
-Mission and product decisions live in canonical sources; this file covers implementation and operation:
+This document covers setup, operation, data contracts, and v1.0.0 status. Learning behavior remains canonical in:
 
-- [`KR40_STUDY_PLAN.md`](./KR40_STUDY_PLAN.md) — curriculum, Four Strands, milestones, success definition
-- [`KR40_APP_CONTEXT.md`](./KR40_APP_CONTEXT.md) — product model, data shape, MCP semantics, security boundaries
+- [`KR40_STUDY_PLAN.md`](./KR40_STUDY_PLAN.md) — mission, Four Strands, phases, scenarios, and milestones
+- [`KR40_APP_CONTEXT.md`](./KR40_APP_CONTEXT.md) — product model, evidence rules, security boundaries, and MCP intent
 
-## Architecture
+## Current status
+
+The working tree contains the v1.0.0 implementation: adaptive planning, deterministic history/checkpoints, rebuildable derived state, retry-integrity checks, learner export, the authenticated PWA flow, offline conference reference, and the narrow MCP surface.
+
+Version metadata is set to **v1.0.0** (2026-08-23). Automated validation passes: 97 unit/domain/server tests, 22 Firebase/rules integration tests, lint, strict typecheck, and production build. Browser runtime is unavailable in this environment, so visual browser QA is not claimed. Production Firebase/Vercel smoke checks remain deployment checks; this worktree update creates no tag, push, or production release.
+
+Known limits are listed at the end of this file.
+
+## Architecture and invariants
 
 ```text
-Firebase Google Auth ── browser SDK ──┐
-                                     v
-PWA UI ── verified /api routes ── Firestore ── Firebase Admin/ADC
-                                     ^
-ChatGPT ── authenticated /mcp ───────┘
+Google Auth ── browser Firebase SDK ──┐
+                                      v
+PWA ── verified /api routes ── Firestore ── Firebase Admin SDK/ADC
+                                      ^
+ChatGPT ── bearer-authenticated /mcp ─┘
 ```
 
-Firestore is persisted truth. Durable evidence and auditable sessions are appended through server-owned transactions; receptive mastery, productive mastery, automaticity, item progress, skill records, and IW-FCV readiness are deterministic derived state. No browser, PWA API, or MCP tool directly sets mastery/readiness/skill scores or accepts arbitrary UIDs and paths.
+- Firestore is persisted truth. Durable evidence and learning sessions are the audit record.
+- `itemProgress`, daily logs, plans, `state/summary`, skill records, readiness, and checkpoints are derived/read-model state.
+- ChatGPT and the browser record observable evidence; neither may set mastery, readiness, skill scores, due dates, arbitrary UIDs, or arbitrary Firestore paths.
+- `lexeme`, `chunk`, and `grammar` remain separate first-class learning-item types.
+- Receptive mastery, productive mastery, and automaticity remain separate dimensions.
+- Four Strands remain `input`, `study`, `output`, and `fluency`: 40-minute targets, 10-minute minimum per strand, 160 minutes for a full day, 40 minutes for a minimum day.
+- All accepted writes carry server-owned source/timestamp and an idempotency key. Retry payloads must match the original request.
+- Production browser and MCP identity comes from verified auth plus server-owned `KR40_USER_UID`; callers never select a UID.
+- Browser writes go through verified server routes. Firestore rules deny direct writes to evidence, sessions, derived state, idempotency, and reference data.
+- API and MCP responses are `no-store`. The service worker caches only public static shell/reference assets, never authenticated requests, secrets, `/api`, or `/mcp` responses.
 
-Learning items stay first-class: `lexeme`, `chunk`, and `grammar`. Four Strands stay balanced at 40 minutes each, with a 10-minute minimum per strand. Navigation stays Home, Today, Learn, Speak, Progress, Conference.
+## Requirements and local setup
 
-## Six operating flows
-
-1. **Sign in/bootstrap** — Google Firebase Auth issues an ID token; server verifies it, derives UID, and seeds Day 1 data through `POST /api/bootstrap`.
-2. **Workspace** — authenticated PWA reads `/api/learning/workspace` (plus `/snapshot`) for summary, plan, items, scenarios, sessions, assessments, and conference context.
-3. **Practice evidence** — PWA records sessions, evidence, and review batches through `/api/learning/session`, `/evidence`, and `/reviews`; server owns source, projections, timestamps, and idempotency.
-4. **Assessments** — conversation assessments and boss battles flow through `/api/learning/conversation-assessment` and `/boss-battle`; rubric observations emit evidence, never direct derived scores.
-5. **Conference pack** — learner edits bounded context through `/api/learning/conference-context`; scenarios and repair phrases remain server-scoped reference data.
-6. **ChatGPT/backup** — ChatGPT uses authenticated `/mcp`; learner backup uses authenticated `GET /api/export` (learner data only; never credentials or server secrets).
-
-All API responses use `Cache-Control: no-store`, require Firebase Bearer auth, reject malformed/unknown fields with strict Zod schemas, and return sanitized errors.
-
-## Local setup
-
-Requirements: Node.js 22.13+ (or Node 24+), npm, and Java 21+ for Firebase emulators. `.nvmrc` pins Node 22.13.0.
+Use Node.js 22.13+ (or Node 24+), npm, Firebase CLI, and Java 21+ for Firebase emulators. `.nvmrc` pins Node 22.13.0.
 
 ```powershell
 Copy-Item .env.example .env.local
@@ -42,11 +46,15 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000`. Without Firebase credentials, UI still renders an evidence-free baseline. Google sign-in, Firestore-backed workspace data, API writes, and MCP require configuration below.
+Open `http://localhost:3000`. With no Firebase web configuration, the shell can still render an evidence-free baseline. Google sign-in, Firestore-backed data, API writes, export, and MCP require the configuration below.
 
-## Environment
+Never edit or commit `.env.local`, service-account JSON, private keys, bearer tokens, `.next`, or generated build output.
 
-Public browser config (safe to expose):
+## Environment variables
+
+Copy `.env.example` to `.env.local`. Values prefixed `NEXT_PUBLIC_` are browser-visible and must contain only Firebase Web SDK configuration or local emulator endpoints. Do not put Admin credentials, `KR40_USER_UID`, or the MCP bearer in a `NEXT_PUBLIC_` variable.
+
+### Browser-visible Firebase configuration
 
 ```text
 NEXT_PUBLIC_FIREBASE_API_KEY=
@@ -56,107 +64,280 @@ NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=
 NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=
 NEXT_PUBLIC_FIREBASE_APP_ID=
 NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID=          # optional
-NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_URL=      # optional, e.g. http://127.0.0.1:9099
-NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST=     # optional alternative, e.g. 127.0.0.1:9099
-NEXT_PUBLIC_FIREBASE_FIRESTORE_EMULATOR_URL= # optional, e.g. http://127.0.0.1:8080
-NEXT_PUBLIC_FIREBASE_FIRESTORE_EMULATOR_HOST= # optional alternative, e.g. 127.0.0.1:8080
-NEXT_PUBLIC_FIREBASE_FIRESTORE_EMULATOR_PORT= # optional alternative port, default 8080
+NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_URL=      # optional; URL or host form
+NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST=     # optional; e.g. 127.0.0.1:9099
+NEXT_PUBLIC_FIREBASE_FIRESTORE_EMULATOR_URL= # optional; URL or host form
+NEXT_PUBLIC_FIREBASE_FIRESTORE_EMULATOR_HOST= # optional; e.g. 127.0.0.1:8080
+NEXT_PUBLIC_FIREBASE_FIRESTORE_EMULATOR_PORT= # optional; default 8080
 ```
 
-Server-only config (never use `NEXT_PUBLIC_`):
+Copy the six required Web SDK values from Firebase Project settings → Your apps → Web app. The API key is not an Admin secret, but Firebase Auth and Firestore rules still provide the security boundary.
+
+### Server-only Firebase/Admin/MCP configuration
 
 ```text
 FIREBASE_PROJECT_ID=
 FIREBASE_CLIENT_EMAIL=
-FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
-# Supported aliases:
+FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\nREPLACE_WITH_KEY\n-----END PRIVATE KEY-----\n"
+
+# Supported aliases; FIREBASE_ADMIN_* takes precedence when present.
 FIREBASE_ADMIN_PROJECT_ID=
 FIREBASE_ADMIN_CLIENT_EMAIL=
 FIREBASE_ADMIN_PRIVATE_KEY=
-KR40_USER_UID=                  # required in deployed production; omit local/emulator only
-KR40_MCP_BEARER_TOKEN=          # long secret for /mcp
-FIREBASE_AUTH_EMULATOR_HOST=    # local/test only, e.g. 127.0.0.1:9099
-FIRESTORE_EMULATOR_HOST=        # test-only; set only for intentional emulator use
+
+# Optional local ADC path. Keep referenced JSON outside this repository.
+GOOGLE_APPLICATION_CREDENTIALS=
+
+# Personal-build allow-list and remote MCP bearer.
+KR40_USER_UID=
+KR40_MCP_BEARER_TOKEN=
+
+# Local/test-only server emulator routing.
+FIREBASE_AUTH_EMULATOR_HOST=
+FIRESTORE_EMULATOR_HOST=
 ```
 
-Admin SDK can use the service-account triplet above, Google Application Default Credentials (`GOOGLE_APPLICATION_CREDENTIALS` locally), or managed Google credentials. Prefer env values or ADC; keep any referenced service-account JSON outside this repository. Do not commit service-account JSON, private keys, or bearer tokens. `FIREBASE_PRIVATE_KEY` accepts escaped `\n` characters.
+`FIREBASE_PRIVATE_KEY` may be one environment value containing escaped `\n` sequences. The Admin adapter converts those sequences to real newlines before creating the Firebase credential. Alternatively, use ADC (`GOOGLE_APPLICATION_CREDENTIALS`) locally or managed Google credentials on the server. Do not commit the downloaded service-account JSON.
 
-Keep `FIRESTORE_EMULATOR_HOST` blank in normal `.env.local`. Set it only when intentionally pointing server-side Admin SDK code at a running Firestore emulator; `npm run test:firebase` supplies emulator context for its integration-test process.
-
-Production personal auth fails closed without `KR40_USER_UID` and rejects non-Google providers when Firebase exposes a sign-in provider claim. Local development and Firebase emulators may omit the UID; set `FIREBASE_AUTH_EMULATOR_HOST` for server-side Auth emulator routing.
-
-Firebase credential actions:
-
-1. Create Firebase project + Web app; copy Web config into `NEXT_PUBLIC_*` values.
-2. Enable **Authentication → Google** and add local/deployed domains.
-3. Create Firestore in its permanent region; set Admin service-account values or ADC.
-4. Set `KR40_USER_UID` after first Google sign-in when using personal-build allow-list.
-5. Set long random `KR40_MCP_BEARER_TOKEN` before exposing `/mcp`.
-6. Deploy rules/indexes:
+Generate a strong MCP secret outside source control:
 
 ```powershell
-firebase deploy --only firestore:rules,firestore:indexes
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
+
+Store the result only in `KR40_MCP_BEARER_TOKEN` on the local server/Vercel. Rotate it if exposed. The server resolves the learner from `KR40_USER_UID`; the bearer does not carry a UID.
+
+## Production Firebase setup
+
+1. Create or select the Firebase project and add a Web app. Copy its Web SDK config into the `NEXT_PUBLIC_FIREBASE_*` values.
+2. Enable Authentication → Sign-in method → Google.
+3. Add every real browser origin to Authentication → Settings → Authorized domains: `localhost` (and `127.0.0.1` if used) for local development, the Vercel deployment hostname, and any custom production domain. Add preview domains only when they are intentionally used.
+4. Create Firestore in the intended permanent region. Keep the project ID in `FIREBASE_PROJECT_ID`/`NEXT_PUBLIC_FIREBASE_PROJECT_ID` consistent.
+5. Authenticate the Firebase CLI, select the project, and deploy the checked-in rules and indexes:
+
+   ```powershell
+   firebase login
+   firebase use <firebase-project-id>
+   firebase deploy --only firestore:rules,firestore:indexes
+   ```
+
+   `firestore.indexes.json` is currently empty; deploy it anyway so the deployed configuration matches the repository.
+6. Configure one Admin credential path: the `FIREBASE_*` triplet, the `FIREBASE_ADMIN_*` aliases, ADC, or managed runtime credentials. Keep private-key newline handling as described above.
+7. Deploy the app, sign in once with the intended Google account, then find that account's UID in Firebase Console → Authentication → Users. Copy the UID exactly into server-only `KR40_USER_UID`.
+8. Set a long random `KR40_MCP_BEARER_TOKEN` before exposing `/mcp`.
+
+The production auth guard fails closed when `KR40_USER_UID` is missing and accepts only the configured Google account. Local development and emulator tests may omit the UID when emulator routing is explicit.
+
+## Vercel deployment
+
+Set the same variables in the Vercel project settings (Project → Settings → Environment Variables) for the environments that will actually run the app:
+
+- all required `NEXT_PUBLIC_FIREBASE_*` Web SDK values
+- optional `NEXT_PUBLIC_*_EMULATOR_*` values only for an intentional emulator deployment; normally leave them blank
+- `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY`, or the `FIREBASE_ADMIN_*` aliases
+- `KR40_USER_UID`
+- `KR40_MCP_BEARER_TOKEN`
+- no `FIRESTORE_EMULATOR_HOST`, `FIREBASE_AUTH_EMULATOR_HOST`, or local ADC path in production
+
+Use Vercel's dashboard or CLI:
+
+```powershell
+vercel link
+vercel env add NEXT_PUBLIC_FIREBASE_PROJECT_ID production
+vercel env add KR40_USER_UID production
+vercel env add KR40_MCP_BEARER_TOKEN production
+vercel deploy --prod
+```
+
+Repeat `vercel env add` for every required variable; paste the private key as one value with `\n` escapes. If using Git integration, push/deploy through the linked Vercel project instead. After the first deployment, add its stable hostname to Firebase Auth Authorized domains, then sign in again and verify the UID allow-list.
+
+## Endpoint smoke test
+
+Use a fresh deployment URL and the bearer from your secret manager or current shell. Do not paste a real bearer into a committed script, URL, issue, or chat transcript.
+
+```powershell
+$mcpToken = "<KR40_MCP_BEARER_TOKEN>"
+$headers = @{
+  Authorization = "Bearer $mcpToken"
+  Accept = "application/json, text/event-stream"
+}
+$body = '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+Invoke-WebRequest `
+  -Method Post `
+  -Uri "https://<deployment-domain>/mcp" `
+  -Headers $headers `
+  -ContentType "application/json" `
+  -Body $body
+```
+
+Expected result: HTTP 200 with the MCP tool list. Missing/incorrect bearer must return an auth failure without backend details. The response must carry `Cache-Control: no-store`, `Pragma: no-cache`, and `Vary: Authorization`.
+
+For the PWA smoke path, open the deployment, sign in with the allow-listed Google account, confirm bootstrap completes, open Today/Progress/Conference, record one observable session/evidence event, reload, and verify the derived snapshot changes. API calls require a Firebase ID-token bearer; they do not accept the MCP bearer.
+
+## Connect remote MCP to ChatGPT
+
+1. Deploy `/mcp` over HTTPS and complete the smoke test above.
+2. In the ChatGPT client, open Settings → Connectors/Apps and add a custom remote MCP connection (the label can vary by client version).
+3. Enter `https://<deployment-domain>/mcp` as the server URL.
+4. Configure bearer authentication with `KR40_MCP_BEARER_TOKEN`. Do not append the secret to the URL or place it in a tool argument.
+5. Confirm the connection exposes the KR40 tools, then start coaching with `get_learning_snapshot`.
+
+This personal build uses a bearer secret. A durable multi-user remote service should move to standards-based OAuth while preserving the domain tool contracts. If a ChatGPT client only accepts OAuth for remote MCP, do not weaken the endpoint; wait for the OAuth adapter or use a compatible MCP client.
 
 ## Firebase emulators
 
-`firebase.json` reserves Auth `9099` and Firestore `8080`:
+Java 21+ is required by the Firebase emulator toolchain. Start Auth and Firestore locally:
 
 ```powershell
 firebase emulators:start --only auth,firestore --project demo-kr40
 ```
 
-Point browser clients at emulator with `NEXT_PUBLIC_*_EMULATOR_*` variables. Run integration tests in a separate process (Java 21+ required):
+For browser emulator routing, set these in `.env.local` and restart Next.js:
+
+```text
+NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099
+NEXT_PUBLIC_FIREBASE_FIRESTORE_EMULATOR_HOST=127.0.0.1:8080
+NEXT_PUBLIC_FIREBASE_FIRESTORE_EMULATOR_PORT=8080
+```
+
+For server-side Admin/Auth emulator routing, set `FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099`. `FIRESTORE_EMULATOR_HOST` is for intentional server/test emulator use only; leave it blank in a normal production-like `.env.local`.
+
+The integration script starts a Firestore emulator for its process:
 
 ```powershell
 npm run test:firebase
-# or, with emulators already running:
+```
+
+With emulators already running:
+
+```powershell
 npm run test:firebase:runner
 ```
-
-## MCP
-
-Endpoint: `POST /mcp` (or `https://<deployment>/mcp`). Send:
-
-```text
-Authorization: Bearer <KR40_MCP_BEARER_TOKEN>
-```
-
-Fourteen narrow tools are registered:
-
-```text
-get_learning_snapshot       get_today_plan
-record_learning_session    record_evidence
-get_due_items              get_item_progress
-search_language_items      get_recent_sessions
-get_skill_breakdown        get_milestone_progress
-get_conference_context     record_review_results
-record_conversation_assessment
-record_boss_battle
-```
-
-Every write requires or derives `idempotencyKey`, `source`, timestamp, and session context when relevant. MCP resolves user server-side; it cannot select UID/path or mutate mastery/readiness/skill scores. Bearer auth suits this personal build; durable remote deployment should replace it with standards-based OAuth without changing tool semantics.
-
-## PWA and cache safety
-
-Service worker caches only static app shell and conference reference. It never caches `/api`, `/mcp`, authenticated requests, secrets, or responses carrying `private`/`no-store`. API routes and Next headers also force no-store. Firestore browser rules allow scoped reads only; browser writes to evidence, sessions, daily logs, item progress, state, and idempotency are denied.
-
-Offline behavior is intentionally narrow: shell/reference screens remain available; authenticated workspace mutations require connectivity. Do not add API/MCP caching to service worker.
 
 ## Commands
 
 ```text
-npm run dev             Start development server
+npm run dev             Start Next.js development server
 npm run lint            Run ESLint
 npm run typecheck       Run strict TypeScript checks
 npm test                Run deterministic unit/domain/server tests
 npm run test:firebase   Start Firestore emulator and run integration tests
+npm run test:firebase:runner
+                        Run Firebase integration tests against an existing emulator
 npm run build           Create production build
-npm start               Serve production build
+npm start               Serve the production build
 ```
 
-## v0.5 status
+## History, checkpoints, rebuild, and export
 
-Implemented: six-screen mobile PWA shell, Google sign-in UI, Firebase bootstrap, Firestore rules/indexes, evidence-first deterministic projection, review scheduling, adaptive daily planning, coach workspace, conference pack, PWA APIs, export, installable/offline shell, and 14-tool authenticated MCP surface. Durable writes are idempotent and server-audited.
+### Derived-state rebuild
 
-Before first real session: configure Firebase Web credentials, enable Google Auth, configure Admin credentials or ADC, set `KR40_USER_UID` and MCP bearer secret, deploy rules/indexes, then run bootstrap. Emulator integration needs Java 21+. Keep credentials out of Git and verify API/MCP responses remain uncached.
+Accepted session, evidence, review, assessment, and boss-battle writes update durable records transactionally, then replay the durable event stream through the deterministic projection. `rebuildLearnerSummary`/`rebuildDerivedState` rebuild item progress, daily logs, `state/summary`, the current plan, and the current-day checkpoint. Replaying unchanged inputs is equivalent and does not increment counters.
+
+The rebuild intentionally does not rewrite historical or finalized checkpoints. An explicit checkpoint backfill/finalization operation must accept current-day revision semantics; there is no public arbitrary rebuild endpoint. Rebuild cost grows with retained durable events because projection replays the canonical stream; deterministic repair is prioritized and no background compaction is promised.
+
+### Daily checkpoint schema
+
+One derived history document lives at `users/{uid}/checkpoints/{YYYY-MM-DD}`. Its compact schema is:
+
+```json
+{
+  "date": "2026-08-22",
+  "missionDay": 1,
+  "readiness": 0,
+  "readinessKnown": false,
+  "readinessConfidence": 0,
+  "skills": {},
+  "skillRecords": {},
+  "productiveCounts": {},
+  "dueItems": 0,
+  "dueItemIds": [],
+  "momentum": {},
+  "minutes": {"input": 0, "study": 0, "output": 0, "fluency": 0},
+  "minutesByStrand": {"input": 0, "study": 0, "output": 0, "fluency": 0},
+  "metrics": {},
+  "diagnostics": {"skills": {}},
+  "createdAt": "2026-08-22T00:00:00.000Z",
+  "updatedAt": "2026-08-22T00:00:00.000Z",
+  "revision": 1,
+  "finalized": false,
+  "semanticFingerprint": "<internal derived fingerprint>"
+}
+```
+
+`semanticFingerprint` is an internal idempotency/audit value, not learner content. Current-day semantic changes increment `revision`; an unchanged replay returns unchanged. Past or explicitly finalized checkpoints are immutable. Readiness and skill-history projections expose date, mission day, score/known state, confidence, evidence count, revision, finalization, and update time.
+
+The persisted checkpoint keeps numeric fallback fields for deterministic internal projections; model-facing MCP snapshots expose `readiness: null` (and nullable skill scores) whenever the corresponding `*Known` state is false.
+
+### Learner export schema
+
+Authenticated `GET /api/export` returns a bounded, allow-listed JSON object:
+
+```json
+{
+  "schema": "kr40.learner-data",
+  "version": 1,
+  "exportedAt": "2026-08-22T00:00:00.000Z",
+  "items": [],
+  "evidence": [],
+  "progress": [],
+  "sessions": [],
+  "assessments": [],
+  "dailyLogs": [],
+  "scenarios": [],
+  "curriculum": [],
+  "checkpoints": [],
+  "conferenceContext": null,
+  "summary": null,
+  "truncated": {}
+}
+```
+
+Each collection entry is `{ "id": "...", "data": { ... } }`. Default maximums are items 500, evidence 5,000, progress 500, sessions 500, assessments 100, daily logs 100, scenarios 100, curriculum 40, and checkpoints 40. Export scrubs credentials, tokens, private keys, idempotency/retry envelopes, request metadata, and other operational fields. It never exports Firebase credentials or the server bearer. Export is read-only and scoped to the verified Firebase user; callers cannot choose a UID, path, or collection.
+
+## MCP tools
+
+`POST /mcp` exposes these 15 narrow tools. Reads are server-scoped and derived; writes are validated, auditable, idempotent, and never direct score setters. `get_due_items` is current-only by contract: omit `asOf`; historical due queues are not accepted. Model-facing readiness and skill values are nullable: unknown values are `null`, never a measured zero.
+
+| Tool | Use | Boundary |
+| --- | --- | --- |
+| `get_learning_snapshot` | Start/resume coaching with phase, skills, confidence, weakest areas, today, next action, due summary, recent signals, and next boss. | Read-only derived snapshot; no raw Firestore dump. |
+| `get_today_plan` | Select executable Four-Strands work for a mission date. | Read-only deterministic plan; does not complete activities. |
+| `record_learning_session` | Record one practice session and observable metrics. | Server owns source/timestamp/identity; cannot set scores. |
+| `record_evidence` | Record one recognition, recall, production, listening, fluency, or repair event. | Evidence-first; item paths and derived scores are not caller-controlled. |
+| `record_evidence_batch` | Commit up to 50 evidence observations atomically. | Whole batch is retry unit; validates item IDs before projection. |
+| `get_due_items` | Select bounded review items due now. | Current server-time queue only; no historical `asOf`; read-only and cannot mutate due dates or progress. |
+| `get_item_progress` | Inspect one lexeme, chunk, or grammar item and derived progress. | Known item ID only; read-only. |
+| `search_language_items` | Find bounded mission items by text, type, or tag. | Not unrestricted Firestore search; read-only. |
+| `get_recent_sessions` | Review bounded recent practice metrics. | No retry internals or arbitrary paths. |
+| `get_skill_breakdown` | Read seven evidence-derived skills, confidence, readiness contribution, momentum, and productive counts. | Cannot assign or override scores. |
+| `get_milestone_progress` | Inspect canonical Day 1–40 boss checkpoints and observations. | Does not mark a battle complete. |
+| `get_conference_context` | Read sanitized professor/research/networking/repair context and scenarios. | No arbitrary personal-data or Firestore reads; no mutation. |
+| `record_review_results` | Record bounded review observations for existing items. | Idempotent batch; progress/due dates remain deterministic. |
+| `record_conversation_assessment` | Store one coached conversation's rubric observations and optional metrics. | Observable evidence only; no direct readiness/mastery writes. |
+| `record_boss_battle` | Store one canonical Day 1–40 milestone simulation observation. | Canonical assessment shape; idempotent and evidence-derived. |
+
+Write schemas require a bounded `idempotencyKey`; the MCP adapter owns `source: "chatgpt_mcp"` and validates/derives timestamps. Inputs reject UID, path, secret, direct-score, and unknown fields. The server resolves the configured learner from `KR40_USER_UID`.
+
+## Offline and cache behavior
+
+The service worker may cache the public app shell, `offline.html`, icons, and the static `conference-reference.html`. The conference reference contains placeholders and verified LS-Face context only; it has no private learner data and queues no writes.
+
+Authenticated workspace reads/writes, Firebase sign-in, API routes, export, and MCP require connectivity. Browser fetches use `cache: "no-store"`; route responses set no-store headers; service-worker navigation logic rejects `/api`, `/mcp`, authenticated requests, and private/no-store responses. Do not add API/MCP response caching.
+
+## Seed and conference facts
+
+Bootstrap seeds Day 1's typed inventory, Day 1 scenarios, baseline boss battle, and 40 deterministic curriculum plans generated from five reusable phases. IDs and Four-Strands contracts are stable; later days reuse phase templates rather than pretending to contain 40 bespoke lessons.
+
+The learner identity remains editable (`Me`, the Philippines, personal university, computer science). The only seeded LS-Face facts are that the project concerns face recognition/computer vision and uses LBPH and SFace in a cascade. Dataset, experiment, results, method, performance, contribution, and other personal details remain open until verified by the learner. Do not invent an accuracy, dataset, role, or result.
+
+## Known limits for production use
+
+- This remains a personal single-learner build guarded by `KR40_USER_UID`; it is not a multi-tenant auth model.
+- Remote MCP uses one bearer secret, not OAuth. Keep the endpoint private to intended clients and rotate the secret if exposed.
+- No public repair/backfill endpoint exists for arbitrary historical rebuilds; operational repair uses server-side functions and tests.
+- The seed is a Day 1 inventory plus reusable phase/templates, not a complete 40-day lesson authoring system.
+- Offline support covers static shell/reference only. Authenticated writes do not queue offline.
+- Real production confidence still requires Firebase rules/index deployment, Vercel variable verification, Google sign-in with the intended UID, `/mcp` smoke test, endpoint cache-header inspection, emulator/integration validation, and a human review of conference content.
+- Browser runtime is unavailable in this environment; visual browser QA is not claimed. Complete deployment smoke checks and human content review before production use.
+- Version metadata is v1.0.0 (2026-08-23), but this bounded change creates no Git tag, push, or production deployment.

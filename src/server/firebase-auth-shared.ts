@@ -53,15 +53,10 @@ function envValue(name: string): string | undefined {
   return value || undefined;
 }
 
-function isFirebaseEmulatorConfigured(): boolean {
-  return Boolean(
-    envValue("FIREBASE_AUTH_EMULATOR_HOST") ||
-      envValue("FIRESTORE_EMULATOR_HOST"),
-  );
-}
-
 function isProductionPersonalMode(): boolean {
-  return process.env.NODE_ENV === "production" && !isFirebaseEmulatorConfigured();
+  // Production personal deployment always enforces the configured owner and
+  // Google provider. Emulator variables never weaken this policy.
+  return process.env.NODE_ENV === "production";
 }
 
 function configuredAllowedUid(): string | undefined {
@@ -91,7 +86,7 @@ function assertGoogleProvider(decoded: DecodedIdToken): void {
   if (!isProductionPersonalMode()) return;
 
   const provider = decoded.firebase?.sign_in_provider;
-  if (provider !== undefined && provider !== "google.com") {
+  if (provider !== "google.com") {
     throw new FirebaseRequestAuthError(403, "provider_not_allowed", "Google sign-in required");
   }
 }

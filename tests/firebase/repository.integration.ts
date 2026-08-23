@@ -4,7 +4,6 @@ import test from "node:test";
 import { deleteApp, initializeApp } from "firebase-admin/app";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 
-import { calculateConferenceReadiness } from "../../src/domain/readiness";
 import {
   getLearningSnapshot,
   getTodayPlan,
@@ -15,6 +14,8 @@ import {
   type LearningSessionInput,
 } from "../../src/lib/firebase/repository";
 import { exportLearnerData } from "../../src/lib/firebase/export";
+import { addMissionDays, missionDayAt } from "../../src/domain/mission";
+import { todayDateKey } from "../../src/lib/firebase/paths";
 
 test("Firestore repository reads one cockpit and makes writes idempotent", async (context) => {
   assert.ok(process.env.FIRESTORE_EMULATOR_HOST, "Run this test through the Firestore emulator");
@@ -23,7 +24,8 @@ test("Firestore repository reads one cockpit and makes writes idempotent", async
   context.after(() => deleteApp(app));
   const db = getFirestore(app);
   const uid = "integration-user";
-  const date = "2026-08-22";
+  const date = todayDateKey();
+  const previousDate = addMissionDays(date, -1);
   const userPath = `users/${uid}`;
   const skills = {
     listening: 30,
@@ -41,7 +43,7 @@ test("Firestore repository reads one cockpit and makes writes idempotent", async
       dueItems: 3,
       recentProblems: ["Repair after a missed question"],
       recentWins: ["Produced 연구 spontaneously"],
-      updatedAt: Timestamp.fromDate(new Date("2026-08-22T01:00:00Z")),
+      updatedAt: Timestamp.fromDate(new Date(`${date}T01:00:00+08:00`)),
     }),
     db.doc(`${userPath}/curriculum/${date}`).set({
       focus: ["baseline", "self-introduction"],
@@ -58,7 +60,7 @@ test("Firestore repository reads one cockpit and makes writes idempotent", async
     }),
     db.doc(`${userPath}/dailyLogs/${date}`).set({
       date,
-      missionDay: 1,
+      missionDay: missionDayAt(`${date}T12:00:00+08:00`),
       minutesByStrand: { input: 5, study: 10, output: 15, fluency: 0 },
     }),
     db.doc(`${userPath}/languageItems/research-interest`).set({
@@ -75,21 +77,44 @@ test("Firestore repository reads one cockpit and makes writes idempotent", async
   const plan = await getTodayPlan(uid, date, db);
   assert.equal(plan.source, "firestore");
   assert.equal(plan.minimumMinutes, 40);
-  assert.equal(plan.minutes.output, 15);
+  // Current-day plan reads refresh stale derived logs from durable activity;
+  // this seed has no sessions yet, so the durable projection is empty.
+  assert.equal(plan.minutes.output, 0);
   assert.equal(plan.strands.length, 4);
+  assert.equal(plan.fullPlan.mode, "full");
+  assert.equal(plan.fullPlan.totalTargetMinutes, 160);
+  assert.deepEqual(
+    plan.fullPlan.activities.map((activity) => activity.targetMinutes),
+    [40, 40, 40, 40],
+  );
+  assert.equal(plan.minimumPlan.mode, "minimum");
+  assert.equal(plan.minimumPlan.totalTargetMinutes, 40);
+  assert.deepEqual(
+    plan.minimumPlan.activities.map((activity) => activity.targetMinutes),
+    [10, 10, 10, 10],
+  );
+  assert.equal(new Set(plan.minimumPlan.activities.map((activity) => activity.id)).size, 4);
 
   const snapshot = await getLearningSnapshot(uid, date, db);
-  assert.equal(snapshot.day, 1);
-  assert.equal(snapshot.readiness, calculateConferenceReadiness(skills));
-  assert.equal(snapshot.dueItems, 3);
+  assert.equal(snapshot.day, missionDayAt(`${date}T12:00:00+08:00`));
+  // Current-day reads refresh stale legacy summary state from durable
+  // evidence; this seed has no observations yet, so unknown/empty is honest.
+  assert.equal(snapshot.readiness, 0);
+  assert.equal(snapshot.dueItems, 0);
   assert.equal(snapshot.nextBestAction.strand, "output");
+  assert.equal(snapshot.today.fullPlan.totalTargetMinutes, 160);
+  assert.equal(snapshot.today.minimumPlan.totalTargetMinutes, 40);
+  assert.deepEqual(
+    snapshot.today.minimumPlan.activities.map((activity) => activity.targetMinutes),
+    [10, 10, 10, 10],
+  );
 
   const sessionInput = {
     idempotencyKey: "session-integration-001",
     type: "conversation",
     strand: "output",
     source: "chatgpt_mcp",
-    timestamp: "2026-08-22T02:00:00+08:00",
+    timestamp: `${date}T02:00:00+08:00`,
     durationSec: 600,
     koreanRatio: 0.7,
     repairAttempts: 2,
@@ -119,7 +144,7 @@ test("Firestore repository reads one cockpit and makes writes idempotent", async
     skill: "speaking",
     type: "spontaneous_production_success",
     source: "chatgpt_mcp",
-    timestamp: "2026-08-22T02:05:00+08:00",
+    timestamp: `${date}T02:05:00+08:00`,
     sessionId: firstSession.sessionId,
   } satisfies EvidenceInput;
   const firstEvidence = await recordEvidence(uid, evidenceInput, db);
@@ -152,9 +177,9 @@ test("Firestore repository reads one cockpit and makes writes idempotent", async
     sessionIds: ["stale-session"],
     evidenceCount: 999,
   }, { merge: true });
-  await db.doc(`${userPath}/dailyLogs/2026-08-21`).set({
-    date: "2026-08-21",
-    missionDay: 0,
+  await db.doc(`${userPath}/dailyLogs/${previousDate}`).set({
+    date: previousDate,
+    missionDay: missionDayAt(`${previousDate}T12:00:00+08:00`),
     minutesByStrand: { input: 77, study: 0, output: 0, fluency: 0 },
     sessionIds: ["stale-session"],
     evidenceCount: 77,
@@ -170,7 +195,7 @@ test("Firestore repository reads one cockpit and makes writes idempotent", async
   assert.deepEqual(rebuiltDailyLog.data()?.minutesByStrand, { input: 0, study: 0, output: 10, fluency: 0 });
   assert.deepEqual(rebuiltDailyLog.data()?.sessionIds, [firstSession.sessionId]);
   assert.equal(rebuiltDailyLog.data()?.evidenceCount, 1);
-  assert.equal((await db.doc(`${userPath}/dailyLogs/2026-08-21`).get()).exists, false);
+  assert.equal((await db.doc(`${userPath}/dailyLogs/${previousDate}`).get()).exists, false);
 
   await rebuildDerivedState(uid, db);
   const repeatedDailyLog = await db.doc(`${userPath}/dailyLogs/${date}`).get();
@@ -185,6 +210,11 @@ test("Firestore repository reads one cockpit and makes writes idempotent", async
     (adaptivePlan.data()?.activities as Array<{ targetMinutes: number }>).map((activity) => activity.targetMinutes),
     [40, 40, 40, 40],
   );
+  const persistedFull = adaptivePlan.data()?.fullPlan as { activities: Array<{ targetMinutes: number }> };
+  const persistedMinimum = adaptivePlan.data()?.minimumPlan as { activities: Array<{ id: string; targetMinutes: number }> };
+  assert.deepEqual(persistedFull.activities.map((activity) => activity.targetMinutes), [40, 40, 40, 40]);
+  assert.deepEqual(persistedMinimum.activities.map((activity) => activity.targetMinutes), [10, 10, 10, 10]);
+  assert.equal(new Set(persistedMinimum.activities.map((activity) => activity.id)).size, 4);
 
   const exported = await exportLearnerData(uid, db, { exportedAt: "2026-09-30T00:00:00.000Z" });
   assert.equal(exported.schema, "kr40.learner-data");
@@ -194,6 +224,7 @@ test("Firestore repository reads one cockpit and makes writes idempotent", async
   assert.equal(exported.progress.length, 1);
   assert.equal(exported.sessions.length, 1);
   assert.equal(exported.dailyLogs.length, 1);
+  assert.ok(exported.checkpoints.length <= 40);
   assert.ok(exported.summary);
   assert.equal(Object.hasOwn(exported, "idempotency"), false);
   assert.equal(Object.hasOwn(exported, "bootstrap"), false);

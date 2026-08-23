@@ -25,7 +25,13 @@ import {
   STRAND_MINIMUM_MINUTES,
   STRAND_TARGET_MINUTES,
 } from "../../domain/constants";
-import { daysRemainingAt, missionDayAt, toMissionDate } from "../../domain/mission";
+import {
+  addMissionDays,
+  daysRemainingAt,
+  missionDateStartIso,
+  missionDayAt,
+  toMissionDate,
+} from "../../domain/mission";
 import {
   deriveLearnerSummary,
   deriveItemProgress,
@@ -34,6 +40,14 @@ import {
 } from "../../domain";
 import { calculateConferenceReadiness } from "../../domain/readiness";
 import { scheduleInitialReview } from "../../domain/review";
+import {
+  deriveProjectionDiagnostics,
+  type ProjectionDiagnostics,
+} from "../../domain/history";
+import {
+  createDailyCheckpoint,
+  DailyCheckpointImmutableError,
+} from "./checkpoints";
 import {
   ALL_SKILLS,
   EvidenceResult,
@@ -59,7 +73,11 @@ import {
   progressFromFirestore,
   progressToFirestore,
 } from "./progress";
-import { curriculumPlanFromFirestore, persistCurrentDailyPlan } from "./daily-plan";
+import {
+  curriculumPlanFromFirestore,
+  deriveCurrentDailyPlan,
+  persistCurrentDailyPlan,
+} from "./daily-plan";
 import {
   assertRequestHash,
   requestHash,
@@ -86,10 +104,14 @@ export type LearningSnapshot = {
   recentProblems: string[];
   recentWins: string[];
   today: TodayPlan;
+  /** Convenience aliases; canonical nesting remains `today.fullPlan/minimumPlan`. */
+  fullPlan: TodayExecutionPlan;
+  minimumPlan: TodayExecutionPlan;
   nextBestAction: FirestoreMap;
   momentum?: LearnerSummary["momentum"];
   productiveCounts?: LearnerSummary["productiveCounts"];
   updatedAt?: string;
+  projectionDiagnostics?: ProjectionDiagnostics;
 };
 
 export type TodayPlanStrand = {
@@ -98,6 +120,14 @@ export type TodayPlanStrand = {
   minimumMinutes: number;
   completedMinutes: number;
   activity: FirestoreMap;
+};
+
+export type TodayExecutionPlan = FirestoreMap & {
+  mode: "full" | "minimum";
+  totalTargetMinutes: number;
+  minimumDay?: boolean;
+  focus: string[];
+  activities: FirestoreMap[];
 };
 
 export type TodayPlan = {
@@ -109,6 +139,9 @@ export type TodayPlan = {
   minimumMinutes: number;
   minutes: StrandMinutes;
   strands: TodayPlanStrand[];
+  /** Both execution modes are server-derived; top-level fields remain full-day backcompat. */
+  fullPlan: TodayExecutionPlan;
+  minimumPlan: TodayExecutionPlan;
 };
 
 export type LearningSessionInput = {
@@ -236,6 +269,31 @@ function missionInstantForDate(date: string): string {
   return `${date}T12:00:00+08:00`;
 }
 
+function missionDateFor(value: string): string | undefined {
+  try {
+    return toMissionDate(value);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * An explicit cutoff is a historical replay once it is behind the server
+ * clock, even when it is still within today's Manila mission date. Historical
+ * replays may repair cache-safe rows, but must not publish stale global state.
+ */
+function isHistoricalCutoff(asOf: string | undefined, serverNow: number): boolean {
+  if (asOf === undefined) return false;
+  const cutoff = Date.parse(asOf);
+  return !Number.isNaN(cutoff) && cutoff < serverNow;
+}
+
+/** End of mission-local date, represented as instant; never host/UTC 23:59. */
+function missionDateEndIso(date: string): string {
+  const nextStart = Date.parse(missionDateStartIso(addMissionDays(date, 1)));
+  return new Date(nextStart - 1).toISOString();
+}
+
 function minutesForStrand(log: FirestoreMap | null, strand: StrandKey): number {
   if (!log) return 0;
   const nested = isRecord(log.minutesByStrand) ? log.minutesByStrand[strand] : undefined;
@@ -256,24 +314,78 @@ function activityForStrand(plan: FirestoreMap | null, strand: StrandKey): Firest
   };
 }
 
+function normalizeExecutionActivity(
+  value: unknown,
+  strand: StrandKey,
+  mode: "full" | "minimum",
+): FirestoreMap {
+  const source = isRecord(value) ? value : BASELINE_ACTIVITIES[strand];
+  const sourceId = typeof source.id === "string" ? source.id : `baseline-${strand}`;
+  return {
+    ...BASELINE_ACTIVITIES[strand],
+    ...source,
+    id: mode === "minimum" && !sourceId.startsWith("minimum-")
+      ? `minimum-${strand}-${sourceId}`
+      : sourceId,
+    strand,
+    targetMinutes: mode === "minimum" ? STRAND_MINIMUM_MINUTES[strand] : STRAND_TARGET_MINUTES[strand],
+    minimumMinutes: STRAND_MINIMUM_MINUTES[strand],
+    ...(mode === "minimum" ? {
+      signals: [...new Set([
+        ...(Array.isArray(source.signals) ? source.signals.filter((entry): entry is string => typeof entry === "string") : []),
+        "minimum-day",
+      ])],
+    } : {}),
+  };
+}
+
+function normalizeExecutionPlan(
+  plan: FirestoreMap | null,
+  mode: "full" | "minimum",
+  fallback?: TodayExecutionPlan,
+): TodayExecutionPlan {
+  const nestedKey = mode === "full" ? "fullPlan" : "minimumPlan";
+  const nested = plan && isRecord(plan[nestedKey]) ? plan[nestedKey] as FirestoreMap : undefined;
+  const source = nested ?? (mode === "full" ? plan : fallback);
+  const activities = source && Array.isArray(source.activities)
+    ? source.activities
+    : FOUR_STRANDS.map((strand) => BASELINE_ACTIVITIES[strand]);
+  const normalizedActivities = FOUR_STRANDS.map((strand) => {
+    const candidate = activities.find((activity) => isRecord(activity) && activity.strand === strand);
+    return normalizeExecutionActivity(candidate, strand, mode);
+  });
+  return {
+    ...(source ?? {}),
+    mode,
+    totalTargetMinutes: mode === "minimum" ? MINIMUM_DAY_TARGET_MINUTES : FULL_DAY_TARGET_MINUTES,
+    ...(mode === "minimum" ? { minimumDay: true } : {}),
+    focus: stringList(source?.focus ?? plan?.focus),
+    activities: normalizedActivities,
+  };
+}
+
 function normalizeTodayPlan(date: string, plan: FirestoreMap | null, log: FirestoreMap | null): TodayPlan {
   const minutes = Object.fromEntries(
     FOUR_STRANDS.map((strand) => [strand, minutesForStrand(log, strand)]),
   ) as unknown as StrandMinutes;
+  const fullPlan = normalizeExecutionPlan(plan, "full");
+  const minimumPlan = normalizeExecutionPlan(plan, "minimum", fullPlan);
   return {
     date,
     day: missionDayAt(missionInstantForDate(date)),
     source: plan ? "firestore" : "baseline",
-    focus: stringList(plan?.focus),
+    focus: fullPlan.focus,
     targetMinutes: FULL_DAY_TARGET_MINUTES,
     minimumMinutes: MINIMUM_DAY_TARGET_MINUTES,
     minutes,
+    fullPlan,
+    minimumPlan,
     strands: FOUR_STRANDS.map((strand) => ({
       strand,
       targetMinutes: STRAND_TARGET_MINUTES[strand],
       minimumMinutes: STRAND_MINIMUM_MINUTES[strand],
       completedMinutes: minutes[strand],
-      activity: activityForStrand(plan, strand),
+      activity: activityForStrand(fullPlan, strand),
     })),
   };
 }
@@ -412,6 +524,7 @@ function sessionFromFirestore(data: FirestoreMap): LearningSession | null {
   const type = data.type;
   const source = data.source;
   const startedAt = stringValue(data.timestamp) ?? stringValue(data.createdAt);
+  const endedAt = stringValue(data.endedAt);
   const strand = stringValue(data.strand);
   const durationSec = typeof data.durationSec === "number" ? data.durationSec : 0;
   if (!id || typeof type !== "string" || typeof source !== "string" || !startedAt || durationSec <= 0) {
@@ -438,17 +551,27 @@ function sessionFromFirestore(data: FirestoreMap): LearningSession | null {
     startedAt,
     metrics,
     ...(strand ? { strand: strand as StrandKey } : {}),
-    ...(stringValue(data.scenario) ? { scenarioId: stringValue(data.scenario) } : {}),
+    ...(stringValue(data.scenarioId) || stringValue(data.scenario)
+      ? { scenarioId: stringValue(data.scenarioId) ?? stringValue(data.scenario) }
+      : {}),
+    ...(stringValue(data.activityId) ? { activityId: stringValue(data.activityId) } : {}),
+    ...(stringValue(data.topic) ? { topic: stringValue(data.topic) } : {}),
+    ...(endedAt ? { endedAt } : {}),
     ...(stringValue(data.notes) ? { notes: stringValue(data.notes) } : {}),
   };
 }
 
-function dailyLogFromFirestore(data: FirestoreMap): {
+type StoredDailyLog = {
   date: string;
   missionDay: number;
   minutesByStrand: StrandMinutes;
-  sessionIds: string[];
-} | null {
+  sessionIds?: string[];
+  evidenceCount?: number;
+  completed?: boolean;
+  updatedAt?: string;
+};
+
+function dailyLogFromFirestore(data: FirestoreMap): StoredDailyLog | null {
   const date = stringValue(data.date);
   if (!date) return null;
   const nested = isRecord(data.minutesByStrand) ? data.minutesByStrand : {};
@@ -460,22 +583,37 @@ function dailyLogFromFirestore(data: FirestoreMap): {
     missionDay: boundedInteger(data.missionDay, 0, 40),
     minutesByStrand,
     sessionIds: stringArray(data.sessionIds),
+    evidenceCount: boundedInteger(data.evidenceCount, 0, 1_000_000),
+    completed: data.completed === true,
+    ...(stringValue(data.updatedAt) ? { updatedAt: stringValue(data.updatedAt) } : {}),
   };
 }
 
-function latestTimestamp(values: readonly (Evidence | LearningSession)[]): string | undefined {
-  return values
-    .map((value) => "createdAt" in value ? value.createdAt : value.endedAt ?? value.startedAt)
-    .filter((value): value is string => typeof value === "string" && !Number.isNaN(Date.parse(value)))
-    .sort()
-    .at(-1);
+function stableJson(value: unknown): string {
+  if (value === undefined) return "undefined";
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  return `{${Object.entries(value as Record<string, unknown>)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, entry]) => `${JSON.stringify(key)}:${stableJson(entry)}`)
+    .join(",")}}`;
+}
+
+function sameFirestoreValue(left: unknown, right: unknown): boolean {
+  return stableJson(serializeFirestoreValue(left)) === stableJson(serializeFirestoreValue(right));
 }
 
 async function readProjectionInput(
   firestore: Firestore,
   uid: string,
   asOf?: string,
-): Promise<LearnerProjectionInput & { progress: ItemProgress[]; evidence: Evidence[]; sessions: LearningSession[]; items: LearningItem[] }> {
+): Promise<LearnerProjectionInput & {
+  progress: ItemProgress[];
+  evidence: Evidence[];
+  sessions: LearningSession[];
+  items: LearningItem[];
+  hasDurableActivity: boolean;
+}> {
   const [evidenceSnapshots, sessionSnapshots, itemSnapshots, progressSnapshots, logSnapshots] = await Promise.all([
     userCollection(firestore, uid, "evidence").get(),
     userCollection(firestore, uid, "sessions").get(),
@@ -483,13 +621,20 @@ async function readProjectionInput(
     userCollection(firestore, uid, "itemProgress").get(),
     userCollection(firestore, uid, "dailyLogs").get(),
   ]);
+  const cutoff = Date.parse(asOf ?? new Date().toISOString());
+  const atOrBeforeCutoff = (value: string): boolean => {
+    const timestamp = Date.parse(value);
+    return !Number.isNaN(timestamp) && timestamp <= cutoff;
+  };
   const evidence = evidenceSnapshots.docs
     .map((snapshot) => evidenceFromFirestore(serializeFirestoreValue(snapshot.data()) as FirestoreMap))
     .filter((value): value is Evidence => value !== null)
+    .filter((value) => atOrBeforeCutoff(value.createdAt))
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
   const sessions = sessionSnapshots.docs
     .map((snapshot) => sessionFromFirestore(serializeFirestoreValue(snapshot.data()) as FirestoreMap))
     .filter((value): value is LearningSession => value !== null)
+    .filter((value) => atOrBeforeCutoff(value.endedAt ?? value.startedAt))
     .sort((left, right) => left.startedAt.localeCompare(right.startedAt) || left.id.localeCompare(right.id));
   const items = itemSnapshots.docs.map((snapshot) => {
     const data = serializeFirestoreValue(snapshot.data()) as FirestoreMap;
@@ -504,13 +649,20 @@ async function readProjectionInput(
   const dailyLogs = logSnapshots.docs
     .map((snapshot) => dailyLogFromFirestore(serializeFirestoreValue(snapshot.data()) as FirestoreMap))
     .filter((value): value is NonNullable<ReturnType<typeof dailyLogFromFirestore>> => value !== null)
+    .filter((log) => atOrBeforeCutoff(missionDateStartIso(log.date)))
+    .filter((log) => !log.updatedAt || atOrBeforeCutoff(log.updatedAt))
     .map((log) => ({
       date: log.date,
       missionDay: log.missionDay,
       minutesByStrand: log.minutesByStrand,
       sessionIds: log.sessionIds,
+      evidenceCount: log.evidenceCount,
+      completed: log.completed,
+      ...(log.updatedAt ? { updatedAt: log.updatedAt } : {}),
     }));
-  const durableAsOf = asOf ?? latestTimestamp([...evidence, ...sessions]) ?? new Date().toISOString();
+  // Default projection instant is server-now. Event labels describe occurred
+  // time, not current clock; using latest label freezes due/day transitions.
+  const durableAsOf = asOf ?? new Date().toISOString();
 
   return {
     sessions,
@@ -520,6 +672,7 @@ async function readProjectionInput(
     dailyLogs,
     asOf: timestampString(durableAsOf),
     progress: storedProgress,
+    hasDurableActivity: evidenceSnapshots.size > 0 || sessionSnapshots.size > 0,
   };
 }
 
@@ -535,10 +688,14 @@ function progressFromDurableEvidence(
   return itemIds.map((itemId) => {
     const events = input.evidence.filter((event) => event.itemId === itemId);
     const progress = deriveItemProgress(itemId, events);
-    const lastEvidence = events
+    const orderedEvents = events
       .slice()
-      .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id))
-      .at(-1);
+      .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt) || left.id.localeCompare(right.id));
+    const firstEvidence = orderedEvents[0];
+    const lastEvidence = orderedEvents.at(-1);
+    // Match the transactional first-write shape so rebuilding unchanged
+    // evidence does not rewrite an equivalent progress cache row.
+    if (firstEvidence) progress.createdAt = firstEvidence.createdAt;
     const item = itemMap.get(itemId) ?? learningItemFromFirestore(undefined, itemId);
     if (lastEvidence) {
       const review = scheduleInitialReview({
@@ -604,20 +761,33 @@ async function persistDerivedProgress(
   input: LearnerProjectionInput & { progress: ItemProgress[] },
   derivedProgress: readonly ItemProgress[],
 ): Promise<void> {
-  const existingIds = new Set(input.progress.map((progress) => progress.itemId));
+  const cutoff = Date.parse(input.asOf);
+  const isVisibleAtCutoff = (progress: ItemProgress): boolean => {
+    if (!progress.lastEvidenceAt) return true;
+    const timestamp = Date.parse(progress.lastEvidenceAt);
+    return Number.isNaN(timestamp) || timestamp <= cutoff;
+  };
+  const visibleExistingIds = new Set(input.progress.filter(isVisibleAtCutoff).map((progress) => progress.itemId));
   const nextIds = new Set(derivedProgress.map((progress) => progress.itemId));
   const writes: Array<
     | { kind: "set"; progress: ItemProgress }
     | { kind: "delete"; itemId: string }
   > = [];
+  const existingById = new Map(input.progress.map((progress) => [progress.itemId, progress]));
   for (const progress of derivedProgress) {
-    writes.push({ kind: "set", progress });
+    const existing = existingById.get(progress.itemId);
+    // Historical repair must not overwrite cache row whose latest durable
+    // evidence lies after requested cutoff.
+    if (existing && !isVisibleAtCutoff(existing)) continue;
+    if (!existing || !sameFirestoreValue(progressForFirestore(existing), progressForFirestore(progress))) {
+      writes.push({ kind: "set", progress });
+    }
   }
-  for (const itemId of existingIds) {
+  for (const itemId of visibleExistingIds) {
     if (!nextIds.has(itemId)) writes.push({ kind: "delete", itemId });
   }
   // Firestore caps a batch at 500 writes. Keep margin for future metadata.
-  for (let offset = 0; offset < writes.length || offset === 0; offset += 450) {
+  for (let offset = 0; offset < writes.length; offset += 450) {
     const currentBatch = firestore.batch();
     for (const write of writes.slice(offset, offset + 450)) {
       if (write.kind === "set") {
@@ -630,24 +800,59 @@ async function persistDerivedProgress(
       }
     }
     await currentBatch.commit();
-    if (writes.length === 0) break;
   }
 }
 
 async function persistDerivedDailyLogs(
   firestore: Firestore,
   uid: string,
-  existingLogs: readonly { date: string }[],
+  existingLogs: readonly StoredDailyLog[],
   logs: readonly ReturnType<typeof dailyLogsFromDurableActivity>[number][],
   asOf: string,
 ): Promise<void> {
   const durableDates = new Set(logs.map((log) => log.date));
+  const existingByDate = new Map(existingLogs.map((log) => [log.date, log]));
   const writes: Array<
     | { kind: "set"; log: ReturnType<typeof dailyLogsFromDurableActivity>[number] }
     | { kind: "delete"; date: string }
-  > = logs.map((log) => ({ kind: "set", log }));
+  > = logs
+    .filter((log) => {
+      const existing = existingByDate.get(log.date);
+      if (!existing) return true;
+      const existingUpdatedAt = existing.updatedAt ? Date.parse(existing.updatedAt) : Number.NaN;
+      const cutoff = Date.parse(asOf);
+      if (!Number.isNaN(existingUpdatedAt) && !Number.isNaN(cutoff) && existingUpdatedAt > cutoff) return false;
+      return !sameFirestoreValue(
+        {
+          date: existing.date,
+          missionDay: existing.missionDay,
+          minutesByStrand: existing.minutesByStrand,
+          sessionIds: existing.sessionIds ?? [],
+          evidenceCount: existing.evidenceCount ?? 0,
+          completed: existing.completed === true,
+        },
+        {
+          date: log.date,
+          missionDay: log.missionDay,
+          minutesByStrand: log.minutesByStrand,
+          sessionIds: log.sessionIds,
+          evidenceCount: log.evidenceCount,
+          completed: log.completed,
+        },
+      );
+    })
+    .map((log) => ({ kind: "set", log }));
   for (const existing of existingLogs) {
-    if (!durableDates.has(existing.date)) writes.push({ kind: "delete", date: existing.date });
+    if (!durableDates.has(existing.date)) {
+      const existingUpdatedAt = existing.updatedAt ? Date.parse(existing.updatedAt) : Number.NaN;
+      const cutoff = Date.parse(asOf);
+      // Historical rebuilds must not delete a log written after their cutoff.
+      if (
+        Number.isNaN(existingUpdatedAt) ||
+        Number.isNaN(cutoff) ||
+        existingUpdatedAt <= cutoff
+      ) writes.push({ kind: "delete", date: existing.date });
+    }
   }
 
   // Firestore caps a batch at 500 writes. Keep margin for metadata additions.
@@ -667,6 +872,20 @@ async function persistDerivedDailyLogs(
   }
 }
 
+function summarySemanticValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(summarySemanticValue);
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => key !== "updatedAt" && key !== "asOf")
+      .map(([key, entry]) => [key, summarySemanticValue(entry)]),
+  );
+}
+
+function summarySemanticallyEqual(left: FirestoreMap | null, right: FirestoreMap): boolean {
+  return left !== null && stableJson(summarySemanticValue(left)) === stableJson(summarySemanticValue(right));
+}
+
 /**
  * Rebuild compact learner state from durable evidence and sessions.
  *
@@ -680,7 +899,10 @@ export async function rebuildLearnerSummary(
 ): Promise<LearnerSummary> {
   assertUserUid(uid);
   const firestore = db ?? getFirebaseAdminDb();
-  const input = await readProjectionInput(firestore, uid, asOf);
+  const rebuildStartedAt = Date.now();
+  const normalizedAsOf = asOf === undefined ? undefined : timestampString(asOf);
+  const historicalCutoff = isHistoricalCutoff(normalizedAsOf, rebuildStartedAt);
+  const input = await readProjectionInput(firestore, uid, normalizedAsOf);
   const derivedProgress = progressFromDurableEvidence(input);
   const derivedDailyLogs = dailyLogsFromDurableActivity(input);
   const summary = deriveLearnerSummary({
@@ -689,28 +911,77 @@ export async function rebuildLearnerSummary(
     dailyLogs: derivedDailyLogs,
   });
   const currentDate = toMissionDate(input.asOf);
-  const currentPlanSnapshot = await curriculumRef(firestore, uid, currentDate).get();
+  const [currentPlanSnapshot, existingSummarySnapshot] = await Promise.all([
+    curriculumRef(firestore, uid, currentDate).get(),
+    summaryRef(firestore, uid).get(),
+  ]);
   const currentPlan = curriculumPlanFromFirestore(
     serializeSnapshotData(currentPlanSnapshot) ?? undefined,
     currentDate,
     missionDayAt(input.asOf),
   );
-  await persistDerivedProgress(firestore, uid, input, derivedProgress);
-  await persistDerivedDailyLogs(firestore, uid, input.dailyLogs ?? [], derivedDailyLogs, input.asOf);
-  await summaryRef(firestore, uid).set(summary);
-  await persistCurrentDailyPlan(uid, firestore, {
-    date: currentDate,
-    asOf: input.asOf,
-    basePlan: currentPlan,
-    missionDay: missionDayAt(input.asOf),
+  const projectionDiagnostics = deriveProjectionDiagnostics({
     skillRecords: summary.skillRecords,
-    itemProgress: derivedProgress,
+    evidence: input.evidence,
+    sessions: input.sessions,
     items: input.items,
-    dueItemIds: summary.dueItemIds,
-    today: derivedDailyLogs.find((log) => log.date === currentDate)?.minutesByStrand,
-    recentSessions: input.sessions,
-    recentEvidence: input.evidence,
+    asOf: input.asOf,
   });
+  // Historical replay is fully transient. Do not recreate any derived cache
+  // from a truncated event stream; an unqualified current rebuild repairs all
+  // cache rows from the complete durable stream.
+  if (!historicalCutoff) {
+    await persistDerivedProgress(firestore, uid, input, derivedProgress);
+    await persistDerivedDailyLogs(firestore, uid, input.dailyLogs ?? [], derivedDailyLogs, input.asOf);
+  }
+  const summaryPayload = { ...summary, projectionDiagnostics };
+  const existingSummary = serializeSnapshotData(existingSummarySnapshot);
+  const existingSummaryDate = stringValue(existingSummary?.updatedAt);
+  // A no-write mission-day rollover still needs a fresh server-time stamp.
+  // Do not advance a historical explicit rebuild over the current summary.
+  const currentServerDate = todayDateKey();
+  const summaryTimestampStale = currentDate === currentServerDate && (
+    !existingSummaryDate || missionDateFor(existingSummaryDate) !== currentDate
+  );
+  // An explicit past cutoff is a transient read/replay operation. It must
+  // never publish a stale global summary; current repair calls omit asOf.
+  if (!historicalCutoff && (!summarySemanticallyEqual(existingSummary, summaryPayload) || summaryTimestampStale)) {
+    await summaryRef(firestore, uid).set(summaryPayload);
+  }
+  if (!historicalCutoff) {
+    await persistCurrentDailyPlan(uid, firestore, {
+      date: currentDate,
+      asOf: input.asOf,
+      basePlan: currentPlan,
+      missionDay: missionDayAt(input.asOf),
+      skillRecords: summary.skillRecords,
+      itemProgress: derivedProgress,
+      items: input.items,
+      dueItemIds: summary.dueItemIds,
+      today: derivedDailyLogs.find((log) => log.date === currentDate)?.minutesByStrand,
+      recentSessions: input.sessions,
+      recentEvidence: input.evidence,
+    });
+  }
+  // Rebuild may replay an old event stream. Historical replay leaves all
+  // derived caches and checkpoints untouched; only current rebuilds publish a
+  // checkpoint and may revise today's record.
+  if (!historicalCutoff) {
+    try {
+      await createDailyCheckpoint(uid, {
+        date: currentDate,
+        asOf: input.asOf,
+        summary,
+        dailyLog: derivedDailyLogs.find((log) => log.date === currentDate),
+        sessions: input.sessions,
+        evidence: input.evidence,
+        items: input.items,
+        diagnostics: projectionDiagnostics,
+      }, firestore);
+    } catch (error) {
+      if (!(error instanceof DailyCheckpointImmutableError)) throw error;
+    }
+  }
   return summary;
 }
 
@@ -725,18 +996,12 @@ export async function rebuildDerivedState(
 
 export const rebuildSummary = rebuildLearnerSummary;
 
-export async function getLearningSnapshot(uid: string, date = todayDateKey(), db?: Firestore): Promise<LearningSnapshot> {
-  assertUserUid(uid);
-  assertDateKey(date);
-  const firestore = db ?? getFirebaseAdminDb();
-  const [summary, plan, log] = await Promise.all([
-    summaryRef(firestore, uid).get(),
-    curriculumRef(firestore, uid, date).get(),
-    dailyLogRef(firestore, uid, date).get(),
-  ]);
-  const summaryData = serializeSnapshotData(summary);
-  const planData = serializeSnapshotData(plan);
-  const logData = serializeSnapshotData(log);
+function learningSnapshotFromData(
+  date: string,
+  summaryData: FirestoreMap | null,
+  planData: FirestoreMap | null,
+  logData: FirestoreMap | null,
+): LearningSnapshot {
   const today = normalizeTodayPlan(date, planData, logData);
   const { scores, hasScores } = summarySkillScores(summaryData);
   const storedReadiness = scoreValue(summaryData?.readiness);
@@ -783,6 +1048,8 @@ export async function getLearningSnapshot(uid: string, date = todayDateKey(), db
     recentProblems: stringList(summaryData?.recentProblems),
     recentWins: stringList(summaryData?.recentWins),
     today,
+    fullPlan: today.fullPlan,
+    minimumPlan: today.minimumPlan,
     nextBestAction,
     ...(isRecord(summaryData?.momentum)
       ? { momentum: summaryData.momentum as unknown as LearnerSummary["momentum"] }
@@ -793,19 +1060,146 @@ export async function getLearningSnapshot(uid: string, date = todayDateKey(), db
     ...(Array.isArray(summaryData?.readinessBreakdown)
       ? { readinessBreakdown: summaryData.readinessBreakdown as LearnerSummary["readinessBreakdown"] }
       : {}),
+    ...(isRecord(summaryData?.projectionDiagnostics)
+      ? { projectionDiagnostics: summaryData.projectionDiagnostics as unknown as ProjectionDiagnostics }
+      : {}),
     ...(updatedAt ? { updatedAt } : {}),
   };
+}
+
+async function readSnapshotData(
+  firestore: Firestore,
+  uid: string,
+  date: string,
+): Promise<{ summaryData: FirestoreMap | null; planData: FirestoreMap | null; logData: FirestoreMap | null }> {
+  const [summary, plan, log] = await Promise.all([
+    summaryRef(firestore, uid).get(),
+    curriculumRef(firestore, uid, date).get(),
+    dailyLogRef(firestore, uid, date).get(),
+  ]);
+  return {
+    summaryData: serializeSnapshotData(summary),
+    planData: serializeSnapshotData(plan),
+    logData: serializeSnapshotData(log),
+  };
+}
+
+async function currentProjectionNeedsRefresh(
+  firestore: Firestore,
+  uid: string,
+  date: string,
+  summaryData: FirestoreMap | null,
+  planData: FirestoreMap | null,
+): Promise<boolean> {
+  if (!summaryData || summaryData.version !== 2) return true;
+  if (!planData || planData.date !== date) return true;
+  const summaryUpdatedAt = typeof summaryData.updatedAt === "string" ? summaryData.updatedAt : undefined;
+  const planUpdatedAt = typeof planData.updatedAt === "string" ? planData.updatedAt : undefined;
+  if (!summaryUpdatedAt || missionDateFor(summaryUpdatedAt) !== date) return true;
+  if (!planUpdatedAt || missionDateFor(planUpdatedAt) !== date) return true;
+
+  // Due state changes with clock even when no durable write occurs. Query only
+  // due progress, then rebuild when cached count crossed boundary.
+  const now = Timestamp.fromDate(new Date());
+  const dueSnapshot = await userCollection(firestore, uid, "itemProgress")
+    .where("dueAt", "<=", now)
+    .get();
+  const dueIds = dueSnapshot.docs.map((snapshot) => snapshot.id).sort();
+  const cachedDueIds = stringList(summaryData.dueItemIds, 1_000_000).sort();
+  return dueSnapshot.size !== boundedInteger(summaryData.dueItems, 0, 1_000_000) ||
+    stableJson(dueIds) !== stableJson(cachedDueIds);
+}
+
+async function getHistoricalLearningSnapshot(
+  uid: string,
+  date: string,
+  firestore: Firestore,
+): Promise<LearningSnapshot> {
+  const asOf = missionDateEndIso(date);
+  const input = await readProjectionInput(firestore, uid, asOf);
+  const stored = await readSnapshotData(firestore, uid, date);
+  const storedSummaryDate = stringValue(stored.summaryData?.updatedAt);
+  const storedSummaryIsForAnotherDate = Boolean(
+    storedSummaryDate && missionDateFor(storedSummaryDate) !== date,
+  );
+  if (!input.hasDurableActivity && !storedSummaryIsForAnotherDate) {
+    // No event stream means seeded/legacy summary is only available truth.
+    // Keep this narrow fallback; once durable activity exists, derive cutoff
+    // state below instead of mixing a current summary with a past plan.
+    return learningSnapshotFromData(date, stored.summaryData, stored.planData, stored.logData);
+  }
+
+  const derivedProgress = progressFromDurableEvidence(input);
+  const derivedDailyLogs = dailyLogsFromDurableActivity(input);
+  const summary = deriveLearnerSummary({
+    ...input,
+    itemProgress: derivedProgress,
+    dailyLogs: derivedDailyLogs,
+  });
+  const storedPlan = curriculumPlanFromFirestore(
+    stored.planData ?? undefined,
+    date,
+    missionDayAt(missionInstantForDate(date)),
+  );
+  const storedPlanAt = storedPlan?.updatedAt ?? storedPlan?.generatedAt;
+  const basePlan = storedPlan && (
+    !storedPlanAt || Date.parse(storedPlanAt) <= Date.parse(asOf)
+  ) ? storedPlan : undefined;
+  const transientPlan = deriveCurrentDailyPlan({
+    date,
+    asOf,
+    basePlan,
+    missionDay: missionDayAt(missionInstantForDate(date)),
+    skillRecords: summary.skillRecords,
+    itemProgress: derivedProgress,
+    items: input.items,
+    dueItems: summary.dueItems,
+    dueItemIds: summary.dueItemIds,
+    today: derivedDailyLogs.find((log) => log.date === date)?.minutesByStrand,
+    recentDailyLogs: derivedDailyLogs,
+    recentSessions: input.sessions,
+    recentEvidence: input.evidence,
+  });
+  const derivedLog = derivedDailyLogs.find((log) => log.date === date);
+  return learningSnapshotFromData(
+    date,
+    summary as unknown as FirestoreMap,
+    transientPlan as unknown as FirestoreMap,
+    derivedLog ? ({ ...derivedLog } as unknown as FirestoreMap) : null,
+  );
+}
+
+export async function getLearningSnapshot(uid: string, date = todayDateKey(), db?: Firestore): Promise<LearningSnapshot> {
+  assertUserUid(uid);
+  assertDateKey(date);
+  const firestore = db ?? getFirebaseAdminDb();
+  const currentDate = todayDateKey();
+  if (date !== currentDate) return getHistoricalLearningSnapshot(uid, date, firestore);
+
+  let current = await readSnapshotData(firestore, uid, date);
+  if (await currentProjectionNeedsRefresh(firestore, uid, date, current.summaryData, current.planData)) {
+    await rebuildLearnerSummary(uid, firestore);
+    current = await readSnapshotData(firestore, uid, date);
+  }
+  return learningSnapshotFromData(date, current.summaryData, current.planData, current.logData);
 }
 
 export async function getTodayPlan(uid: string, date = todayDateKey(), db?: Firestore): Promise<TodayPlan> {
   assertUserUid(uid);
   assertDateKey(date);
   const firestore = db ?? getFirebaseAdminDb();
-  const [plan, log] = await Promise.all([
-    curriculumRef(firestore, uid, date).get(),
-    dailyLogRef(firestore, uid, date).get(),
-  ]);
-  return normalizeTodayPlan(date, serializeSnapshotData(plan), serializeSnapshotData(log));
+  const currentDate = todayDateKey();
+  if (date !== currentDate) {
+    // Historical plans are transient cutoff projections. Never trigger the
+    // current-day freshness rebuild while reading a past mission date.
+    return (await getHistoricalLearningSnapshot(uid, date, firestore)).today;
+  }
+  let current = await readSnapshotData(firestore, uid, date);
+  if (await currentProjectionNeedsRefresh(firestore, uid, date, current.summaryData, current.planData)) {
+    await rebuildLearnerSummary(uid, firestore);
+    current = await readSnapshotData(firestore, uid, date);
+  }
+  return normalizeTodayPlan(date, current.planData, current.logData);
 }
 
 export async function recordLearningSession(
@@ -854,13 +1248,14 @@ export async function recordLearningSession(
   const timestampValue = parseTimestamp(timestamp);
   const logDate = toMissionDate(timestamp);
   const projectedMinutes = projectSessionMinutes(durationSec);
+  // `timestamp` is server-owned by public adapters; exclude it so a retry
+  // stamped a few milliseconds later still resolves to the original result.
   const payloadHash = requestHash({
     operation: "record_learning_session",
     sessionId: requestedSessionId,
     type: input.type,
     strand: input.strand,
     source: input.source,
-    timestamp,
     durationSec,
     koreanRatio,
     englishEscapes,
@@ -973,6 +1368,7 @@ export async function recordEvidence(
   uid: string,
   input: EvidenceInput,
   db?: Firestore,
+  options?: { deferProjection?: boolean },
 ): Promise<RecordEvidenceResult> {
   assertUserUid(uid);
   assertEvidenceValues(input);
@@ -986,6 +1382,7 @@ export async function recordEvidence(
   if (input.confidence !== undefined) ratio(input.confidence, "confidence");
   if (input.latencyMs !== undefined) nonNegativeInteger(input.latencyMs, "latencyMs", 600_000);
   if (input.notes !== undefined && input.notes.length > 2_000) throw new Error("Invalid notes");
+  // Same retry rule as sessions: server receipt time is not payload intent.
   const payloadHash = requestHash({
     operation: "record_evidence",
     itemId: resolvedItemId,
@@ -995,7 +1392,6 @@ export async function recordEvidence(
     confidence: input.confidence,
     latencyMs: input.latencyMs,
     source: input.source,
-    timestamp,
     sessionId: resolvedSessionId,
     notes: input.notes,
   });
@@ -1004,6 +1400,7 @@ export async function recordEvidence(
   const idemRef = idempotencyRef(firestore, uid, key);
   const progressRef = resolvedItemId ? itemProgressRef(firestore, uid, resolvedItemId) : null;
   const languageItemDocumentRef = resolvedItemId ? languageItemRef(firestore, uid, resolvedItemId) : null;
+  const learningSessionDocumentRef = resolvedSessionId ? sessionRef(firestore, uid, resolvedSessionId) : null;
   const evidenceDocumentRef = evidenceRef(firestore, uid, dbEvidenceId);
   const evidenceDate = toMissionDate(timestamp);
   const evidenceDailyRef = dailyLogRef(firestore, uid, evidenceDate);
@@ -1021,9 +1418,13 @@ export async function recordEvidence(
 
     const existingProgress = progressRef ? await transaction.get(progressRef) : null;
     const languageItemSnapshot = languageItemDocumentRef ? await transaction.get(languageItemDocumentRef) : null;
+    const learningSessionSnapshot = learningSessionDocumentRef ? await transaction.get(learningSessionDocumentRef) : null;
     const existingEvidenceDaily = await transaction.get(evidenceDailyRef);
     if (resolvedItemId && !languageItemSnapshot?.exists) {
       throw new Error("Invalid itemId: learning item not found");
+    }
+    if (resolvedSessionId && !learningSessionSnapshot?.exists) {
+      throw new Error("Invalid sessionId: learning session not found");
     }
     const recordedAt = new Date().toISOString();
     const evidenceData: FirestoreMap = {
@@ -1115,7 +1516,7 @@ export async function recordEvidence(
       recordedAt,
     };
   });
-  await rebuildLearnerSummary(uid, firestore);
+  if (!options?.deferProjection) await rebuildLearnerSummary(uid, firestore);
   return recordResult;
 }
 

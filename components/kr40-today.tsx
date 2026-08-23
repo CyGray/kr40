@@ -13,7 +13,7 @@ import {
   type Kr40DataStatus,
   type Kr40ViewData,
 } from "@/app/lib/kr40-view-model";
-import type { Kr40Snapshot } from "@/app/lib/kr40-baseline";
+import type { ExecutionMode, Kr40Snapshot, PlanActivityView } from "@/app/lib/kr40-baseline";
 import type { StrandKey } from "@/src/domain/types";
 
 const QUICK_LOGS = [10, 20, 40] as const;
@@ -26,6 +26,16 @@ function activityState(minutes: number, target: number) {
   if (minutes >= target) return "completed";
   if (minutes > 0) return "in progress";
   return "not started";
+}
+
+function activityForMode(
+  mode: ExecutionMode,
+  strand: StrandKey,
+  snapshot: Kr40Snapshot,
+  data: Kr40ViewData | undefined,
+): PlanActivityView | undefined {
+  return data?.executionPlans?.[mode]?.activities[strand]
+    ?? snapshot.planActivities?.[strand];
 }
 
 export function Kr40Today({
@@ -41,6 +51,7 @@ export function Kr40Today({
 }) {
   const snapshotKey = `${snapshot.day}:${snapshot.missionDate ?? ""}:${snapshot.strands.map((strand) => `${strand.key}-${strand.minutes}`).join("|")}`;
   const [localLog, setLocalLog] = useState<{ key: string; deltas: Partial<Record<StrandKey, number>> }>({ key: snapshotKey, deltas: {} });
+  const [mode, setMode] = useState<ExecutionMode>("full");
   const canLog = status === "ready" || status === "baseline";
   const localMinutes = snapshot.strands.reduce<Record<StrandKey, number>>(
     (result, strand) => ({
@@ -57,6 +68,9 @@ export function Kr40Today({
     itemIsDue(item.id, data?.itemProgress, snapshot.domain.dueItemIds),
   );
   const totalMinutes = snapshot.strands.reduce((total, strand) => total + localMinutes[strand.key], 0);
+  const plan = data?.executionPlans?.[mode];
+  const totalTargetMinutes = plan?.totalTargetMinutes ?? (mode === "minimum" ? 40 : 160);
+  const modeIsMinimum = mode === "minimum";
 
   async function logMinutes(strand: StrandKey, amount: number) {
     if (!canLog) return;
@@ -88,7 +102,7 @@ export function Kr40Today({
         </div>
         <div className="view-header-reading tabular">
           <strong>{status === "loading" ? "—" : totalMinutes}</strong>
-          <span>/ 160 min</span>
+          <span>/ {totalTargetMinutes} min</span>
           <small>{snapshot.missionDate ? `${snapshot.missionDate} · Manila` : status === "baseline" ? "No evidence yet" : "logged today"}</small>
         </div>
       </header>
@@ -102,13 +116,37 @@ export function Kr40Today({
           <span className="ledger-caption">Target · floor · reason</span>
         </div>
 
+        <fieldset className="execution-mode-picker">
+          <legend>Day shape</legend>
+          <label className={mode === "full" ? "execution-mode-active" : undefined}>
+            <input type="radio" name="execution-mode" value="full" checked={mode === "full"} onChange={() => setMode("full")} />
+            <span><strong>Full day</strong><small>40m × 4 · 160m target</small></span>
+          </label>
+          <label className={mode === "minimum" ? "execution-mode-active" : undefined}>
+            <input type="radio" name="execution-mode" value="minimum" checked={mode === "minimum"} onChange={() => setMode("minimum")} />
+            <span><strong>Minimum day</strong><small>10m × 4 · 40m floor</small></span>
+          </label>
+        </fieldset>
+
+        <p className="execution-mode-note" role="status">
+          {modeIsMinimum
+            ? "Minimum day keeps all four strands alive. Four honest 10-minute sessions; no catch-up debt added."
+            : "Full day holds the 40-minute target for each strand. Switch to Minimum day when time is tight."}
+        </p>
+
         <ol className="execution-spine">
           {snapshot.strands.map((strand, index) => {
             const minutes = localMinutes[strand.key];
-            const state = activityState(minutes, strand.targetMinutes);
-            const percent = progressPercent(minutes, strand.targetMinutes);
-            const floorMet = minutes >= strand.minimumMinutes;
-            const planActivity = snapshot.planActivities?.[strand.key];
+            const planActivity = activityForMode(mode, strand.key, snapshot, data);
+            const targetMinutes = modeIsMinimum
+              ? planActivity?.minimumMinutes ?? strand.minimumMinutes
+              : planActivity?.targetMinutes ?? strand.targetMinutes;
+            const minimumMinutes = modeIsMinimum
+              ? Math.min(targetMinutes, planActivity?.minimumMinutes ?? strand.minimumMinutes)
+              : strand.minimumMinutes;
+            const state = activityState(minutes, targetMinutes);
+            const percent = progressPercent(minutes, targetMinutes);
+            const floorMet = minutes >= minimumMinutes;
             return (
               <li className={`execution-step execution-step-${state.replace(" ", "-")}`} key={strand.key}>
                 <span className="execution-marker" aria-hidden="true"><b>{String(index + 1).padStart(2, "0")}</b></span>
@@ -121,16 +159,18 @@ export function Kr40Today({
                     <span className={`execution-state execution-state-${state.replace(" ", "-")}`}>{state}</span>
                   </div>
                   <p>{planActivity?.reason ?? planActivity?.explanation ?? (strand.note || STRAND_NOTES[strand.key])}</p>
+                  {planActivity?.explanation && planActivity.reason ? <p className="execution-explanation">{planActivity.explanation}</p> : null}
                   <div className="execution-measure">
-                    <div className="execution-track" role="meter" aria-label={`${STRAND_LABELS[strand.key]} progress`} aria-valuemin={0} aria-valuemax={strand.targetMinutes} aria-valuenow={minutes}>
+                    <div className="execution-track" role="meter" aria-label={`${STRAND_LABELS[strand.key]} progress`} aria-valuemin={0} aria-valuemax={targetMinutes} aria-valuenow={Math.min(targetMinutes, minutes)}>
                       <span style={{ width: `${percent}%` }} />
-                      <i aria-hidden="true" style={{ left: `${(strand.minimumMinutes / strand.targetMinutes) * 100}%` }} />
+                      <i aria-hidden="true" style={{ left: `${(minimumMinutes / targetMinutes) * 100}%` }} />
                     </div>
-                    <span className="tabular execution-minutes"><strong>{status === "loading" ? "—" : minutes}</strong> / {strand.targetMinutes}m</span>
+                    <span className="tabular execution-minutes"><strong>{status === "loading" ? "—" : minutes}</strong> / {targetMinutes}m</span>
                   </div>
                   <div className="execution-meta">
-                    <span>{floorMet ? "Floor met" : `${strand.minimumMinutes}m floor`}</span>
-                    <span>{strand.targetMinutes}m target</span>
+                    <span>{floorMet ? "Floor met" : `${minimumMinutes}m floor`}</span>
+                    <span>{targetMinutes}m target</span>
+                    {modeIsMinimum ? <span className="execution-local">Minimum mode</span> : null}
                     {loggedStrands.has(strand.key) ? <span className="execution-local">Session recorded</span> : null}
                   </div>
                 </div>
@@ -161,7 +201,7 @@ export function Kr40Today({
               {dueItems.slice(0, 5).map((item) => (
                 <li key={item.id}>
                   <div>
-                    <strong>{item.korean}</strong>
+                    <strong lang="ko">{item.korean}</strong>
                     <span>{item.english}</span>
                   </div>
                   <Link className="text-action" href="/learn">

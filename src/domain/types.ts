@@ -261,6 +261,9 @@ export interface LearningSession {
   strand?: StrandKey;
   scenarioId?: string;
   assessmentId?: string;
+  /** Optional durable labels used only for planner diversity/cooldown. */
+  activityId?: string;
+  topic?: string;
   startedAt: ISODateTime;
   endedAt?: ISODateTime;
   metrics?: SessionMetrics;
@@ -390,6 +393,29 @@ export interface CurriculumActivity {
   explanation?: string;
   /** Stable machine-readable signals used to audit planner decisions. */
   signals?: string[];
+  /** Structured audit trail for the Next Best Action selector. */
+  diagnostics?: NextBestActionDiagnostics;
+  /** Convenience mirrors for clients that do not unpack diagnostics. */
+  reasons?: string[];
+  sourceSignals?: string[];
+  candidateSummary?: string[];
+}
+
+export type DailyPlanMode = "full" | "minimum";
+
+export interface NextBestActionDiagnostics {
+  priority: number;
+  reasons: string[];
+  sourceSignals: string[];
+  candidateSummary: string[];
+}
+
+/** Optional planner history entry for adapters with richer session records. */
+export interface PlannerHistoryEntry {
+  activityId?: string;
+  scenarioId?: string;
+  topic?: string;
+  strand?: StrandKey;
 }
 
 export interface CurriculumPlan {
@@ -398,6 +424,10 @@ export interface CurriculumPlan {
   missionDay: number;
   focus?: string[];
   activities: CurriculumActivity[];
+  /** Full plan = 160 target minutes; minimum plan = 40 target minutes. */
+  mode?: DailyPlanMode;
+  totalTargetMinutes?: number;
+  minimumDay?: boolean;
   /** Derived daily-plan fields. Base phase plans may omit them. */
   adaptive?: boolean;
   productiveReviewItemIds?: string[];
@@ -421,13 +451,36 @@ export interface AdaptiveDailyPlanInput {
   asOf: ISODateTime;
   /** Override only when the caller is replaying a plan for another mission day. */
   missionDay?: number;
+  mode?: DailyPlanMode;
+  planMode?: DailyPlanMode;
+  dayMode?: DailyPlanMode;
+  minimumDay?: boolean;
+  isMinimumDay?: boolean;
+  minimum?: boolean;
   skillRecords: SkillRecords;
   itemProgress?: readonly ItemProgress[];
   items?: readonly LearningItem[];
   dueItemIds?: readonly string[];
+  dueItems?: number;
   today?: StrandMinutes;
   recentSessions?: readonly LearningSession[];
   recentEvidence?: readonly Evidence[];
+  recentDailyLogs?: readonly DailyLog[];
+  dailyLogs?: readonly DailyLog[];
+  missedDays?: number;
+  missedDayCount?: number;
+  missedMinutes?: number;
+  minimumDays?: number;
+  mvdDays?: number;
+  recentActivityIds?: readonly string[];
+  recentActivities?: readonly string[];
+  recentScenarioIds?: readonly string[];
+  recentTopics?: readonly string[];
+  recentActivityHistory?: readonly PlannerHistoryEntry[];
+  recentHistory?: readonly PlannerHistoryEntry[];
+  recentFailures?: readonly string[];
+  recentWins?: readonly string[];
+  phase?: string;
   conferenceRelevance?: UnitInterval;
   nextBoss?: BossProximity;
 }

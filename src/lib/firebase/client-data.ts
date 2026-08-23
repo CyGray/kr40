@@ -46,27 +46,27 @@ export type BootstrapResponse = {
 
 export type PwaLearningSessionRequest = Omit<
   PwaLearningSessionInput,
-  "idempotencyKey" | "timestamp"
+  "idempotencyKey"
 > &
-  Partial<Pick<PwaLearningSessionInput, "idempotencyKey" | "timestamp">>;
+  Partial<Pick<PwaLearningSessionInput, "idempotencyKey">>;
 
 export type PwaEvidenceRequest = Omit<
   PwaEvidenceInput,
-  "idempotencyKey" | "timestamp"
+  "idempotencyKey"
 > &
-  Partial<Pick<PwaEvidenceInput, "idempotencyKey" | "timestamp">>;
+  Partial<Pick<PwaEvidenceInput, "idempotencyKey">>;
 
 export type PwaReviewResultsRequest = Omit<
   ReviewResultsInput,
   "idempotencyKey" | "timestamp" | "source"
 > &
-  Partial<Pick<ReviewResultsInput, "idempotencyKey" | "timestamp">>;
+  Partial<Pick<ReviewResultsInput, "idempotencyKey">>;
 
 export type PwaConversationAssessmentRequest = Omit<
   AssessmentObservationInput,
-  "idempotencyKey" | "timestamp" | "source"
+  "idempotencyKey" | "timestamp" | "source" | "completedAt"
 > &
-  Partial<Pick<AssessmentObservationInput, "idempotencyKey" | "timestamp">>;
+  Partial<Pick<AssessmentObservationInput, "idempotencyKey">>;
 
 export type PwaBossBattleRequest = PwaConversationAssessmentRequest;
 
@@ -74,7 +74,7 @@ export type PwaConferenceContextRequest = Omit<
   ConferenceContextInput,
   "idempotencyKey" | "timestamp" | "source"
 > &
-  Partial<Pick<ConferenceContextInput, "idempotencyKey" | "timestamp">>;
+  Partial<Pick<ConferenceContextInput, "idempotencyKey">>;
 
 export type PwaLearningSnapshot = LearningSnapshot;
 export type PwaLearnerWorkspace = LearnerWorkspace;
@@ -129,13 +129,18 @@ function generatedIdempotencyKey(prefix: string): string {
   return `${prefix}-${uuid}`;
 }
 
+/** Generate browser-owned retry identity; server owns receipt timestamp. */
+export const createPwaIdempotencyKey = generatedIdempotencyKey;
+
 /** Keep browser payloads free of server-owned identity/path/audit fields. */
-function withoutServerOwnedFields<T extends object>(input: T): Omit<T, "uid" | "path" | "source"> {
+function withoutServerOwnedFields<T extends object>(input: T): Omit<T, "uid" | "path" | "source" | "timestamp"> {
   const safe = { ...input } as Record<string, unknown>;
   delete safe.uid;
   delete safe.path;
   delete safe.source;
-  return safe as Omit<T, "uid" | "path" | "source">;
+  // Ignore legacy/runtime timestamp fields even when caller bypasses TypeScript.
+  delete safe.timestamp;
+  return safe as Omit<T, "uid" | "path" | "source" | "timestamp">;
 }
 
 function safeClientError(status: number, fallback: string): Error {
@@ -190,7 +195,6 @@ export async function recordPwaLearningSession(
   const body: PwaLearningSessionInput = {
     ...withoutServerOwnedFields(input),
     idempotencyKey: input.idempotencyKey ?? generatedIdempotencyKey("pwa-session"),
-    timestamp: input.timestamp ?? new Date().toISOString(),
   };
   return authenticatedJson<RecordSessionResult>(
     "/api/learning/session",
@@ -203,7 +207,6 @@ export async function recordPwaEvidence(input: PwaEvidenceRequest): Promise<Reco
   const body: PwaEvidenceInput = {
     ...withoutServerOwnedFields(input),
     idempotencyKey: input.idempotencyKey ?? generatedIdempotencyKey("pwa-evidence"),
-    timestamp: input.timestamp ?? new Date().toISOString(),
   };
   return authenticatedJson<RecordEvidenceResult>(
     "/api/learning/evidence",
@@ -227,7 +230,6 @@ export async function recordPwaReviewResults(
   const body = {
     ...withoutServerOwnedFields(input),
     idempotencyKey: input.idempotencyKey ?? generatedIdempotencyKey("pwa-reviews"),
-    timestamp: input.timestamp ?? new Date().toISOString(),
   } as ReviewResultsInput;
   return authenticatedJson<ReviewResultsResult>(
     "/api/learning/reviews",
@@ -242,7 +244,6 @@ export async function recordPwaConversationAssessment(
   const body = {
     ...withoutServerOwnedFields(input),
     idempotencyKey: input.idempotencyKey ?? generatedIdempotencyKey("pwa-assessment"),
-    timestamp: input.timestamp ?? new Date().toISOString(),
   } as AssessmentObservationInput;
   return authenticatedJson<AssessmentObservationResult>(
     "/api/learning/conversation-assessment",
@@ -257,7 +258,6 @@ export async function recordPwaBossBattle(
   const body = {
     ...withoutServerOwnedFields(input),
     idempotencyKey: input.idempotencyKey ?? generatedIdempotencyKey("pwa-boss"),
-    timestamp: input.timestamp ?? new Date().toISOString(),
   } as AssessmentObservationInput;
   return authenticatedJson<AssessmentObservationResult>(
     "/api/learning/boss-battle",
@@ -272,7 +272,6 @@ export async function savePwaConferenceContext(
   const body = {
     ...withoutServerOwnedFields(input),
     idempotencyKey: input.idempotencyKey ?? generatedIdempotencyKey("pwa-context"),
-    timestamp: input.timestamp ?? new Date().toISOString(),
   } as ConferenceContextInput;
   return authenticatedJson<ConferenceContextWriteResult>(
     "/api/learning/conference-context",

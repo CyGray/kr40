@@ -6,6 +6,7 @@ import { getFirestore } from "firebase-admin/firestore";
 
 import {
   getLearnerWorkspace,
+  getLearningSnapshot as getCoachLearningSnapshot,
   recordBossBattle,
   recordConversationAssessment,
   recordReviewResults,
@@ -21,9 +22,10 @@ import {
 } from "../../src/lib/firebase/repository";
 import { runGetLearningSnapshot } from "../../src/mcp/tools";
 import { seedKr40Day1 } from "../../src/server/bootstrap/seed";
+import { todayDateKey } from "../../src/lib/firebase/paths";
 
-const DATE = "2026-08-22";
-const TIMESTAMP = "2026-08-22T01:00:00.000Z";
+const DATE = todayDateKey();
+const TIMESTAMP = `${DATE}T01:00:00+08:00`;
 
 function stableSnapshot<T extends Record<string, unknown>>(snapshot: T): T {
   const copy = structuredClone(snapshot) as T & { updatedAt?: unknown };
@@ -68,7 +70,7 @@ test("golden path stays idempotent across seed, four strands, evidence, projecti
   const reviewInput = {
     idempotencyKey: `${uid}-productive-review`,
     source: "pwa" as const,
-    timestamp: "2026-08-22T02:00:00.000Z",
+    timestamp: `${DATE}T02:00:00+08:00`,
     items: [{
       itemId: "day1-research",
       skill: "productiveVocabulary" as const,
@@ -86,7 +88,7 @@ test("golden path stays idempotent across seed, four strands, evidence, projecti
     skill: "speaking",
     type: "spontaneous_production_success",
     source: "chatgpt_mcp",
-    timestamp: "2026-08-22T02:05:00.000Z",
+    timestamp: `${DATE}T02:05:00+08:00`,
     sessionId: sessionResults[2]!.sessionId,
   };
   const evidence = await recordEvidence(uid, evidenceInput, db);
@@ -97,7 +99,7 @@ test("golden path stays idempotent across seed, four strands, evidence, projecti
     idempotencyKey: `${uid}-conversation-assessment`,
     type: "professor_conversation" as const,
     source: "assessment" as const,
-    timestamp: "2026-08-22T02:10:00.000Z",
+    timestamp: `${DATE}T02:10:00+08:00`,
     scenarioId: "day1-research-introduction",
     scores: { comprehension: 80, responseQuality: 75, repairAbility: 85 },
   };
@@ -109,7 +111,7 @@ test("golden path stays idempotent across seed, four strands, evidence, projecti
     idempotencyKey: `${uid}-boss-battle`,
     type: "final_simulation" as const,
     source: "chatgpt_mcp" as const,
-    timestamp: "2026-08-22T02:15:00.000Z",
+    timestamp: `${DATE}T02:15:00+08:00`,
     scores: { comprehension: 70, initiative: 65 },
   };
   const boss = await recordBossBattle(uid, bossInput, db);
@@ -177,7 +179,8 @@ test("golden path stays idempotent across seed, four strands, evidence, projecti
     assert.equal(mcp.isError, undefined);
     assert.ok(mcp.content[0]?.type === "text");
     const mcpSnapshot = JSON.parse(mcp.content[0].text) as Record<string, unknown>;
-    assert.deepEqual(stableSnapshot(mcpSnapshot), afterSecondRebuild);
+    const canonicalMcpSnapshot = await getCoachLearningSnapshot(uid, DATE, db);
+    assert.deepEqual(stableSnapshot(mcpSnapshot), stableSnapshot(canonicalMcpSnapshot));
   } finally {
     if (previousUid === undefined) delete process.env.KR40_USER_UID;
     else process.env.KR40_USER_UID = previousUid;

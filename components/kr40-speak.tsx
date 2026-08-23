@@ -98,6 +98,12 @@ function categoryForScenario(scenario: Scenario) {
   return CATEGORY_LABELS[scenario.category];
 }
 
+function scenarioDifficulty(value: number): string {
+  if (value >= 0.67) return "stretch";
+  if (value >= 0.34) return "steady";
+  return "warm-up";
+}
+
 function actionKeyForSpeak(snapshot: Kr40Snapshot, scenarioId: string | undefined, boss: boolean): string {
   const id = scenarioId ?? "";
   return boss
@@ -133,6 +139,11 @@ export function Kr40Speak({
 
   const categoryScenarios = useMemo(() => scenarios.filter((scenario) => scenario.category === category), [category, scenarios]);
   const selectedScenario = scenarios.find((scenario) => scenario.id === selectedId) ?? categoryScenarios[0] ?? scenarios[0];
+  const attemptHistory = useMemo(() => {
+    const all = (data?.sessions ?? []).filter((session) => session.type === "conversation" || session.type === "assessment" || Boolean(session.scenarioId));
+    const selected = selectedScenario ? all.filter((session) => session.scenarioId === selectedScenario.id) : [];
+    return (selected.length ? selected : all).slice(0, 8);
+  }, [data?.sessions, selectedScenario]);
 
   function chooseCategory(nextCategory: ScenarioCategoryValue) {
     setCategory(nextCategory);
@@ -224,6 +235,12 @@ export function Kr40Speak({
           {selectedScenario ? (
             <>
               <p className="briefing-objective">{selectedScenario.objective}</p>
+              <div className="scenario-meta" aria-label="Scenario preparation details">
+                <span>~{selectedScenario.estimatedMinutes ?? "—"} min</span>
+                <span>{scenarioDifficulty(selectedScenario.difficulty)}</span>
+                <span>{Math.round(selectedScenario.conferenceRelevance * 100)}% mission relevance</span>
+                {selectedScenario.tags.slice(0, 5).map((tag) => <span className="scenario-meta-tag" key={tag}>{tag}</span>)}
+              </div>
               <div className="prompt-timeline">
                 {selectedScenario.prompts.map((prompt, index) => (
                   <div className="prompt-step" key={prompt}>
@@ -257,7 +274,8 @@ export function Kr40Speak({
         <form className="attempt-form" onSubmit={submitAttempt}>
           <label>
             <span>Your turn notes</span>
-            <textarea value={response} onChange={(event) => setResponse(event.target.value)} placeholder="What did you say? Where did you hesitate? 한국어로 말한 부분을 적어도 좋아요." rows={5} />
+            <textarea value={response} onChange={(event) => setResponse(event.target.value)} placeholder="What did you say? Where did you hesitate?" aria-describedby="speak-response-hint" rows={5} />
+            <small id="speak-response-hint">Include Korean where useful: <span lang="ko">한국어로 말한 부분을 적어도 좋아요.</span></small>
           </label>
           <div className="attempt-controls">
             <label>
@@ -286,6 +304,29 @@ export function Kr40Speak({
             {controller?.isPending?.(actionKeyForSpeak(snapshot, selectedScenario?.id, bossBattleArmed)) ? "Recording…" : bossBattleArmed ? "Record boss battle" : "Record attempt"} <Icon name="arrow-up-right" size={16} />
           </button>
         </form>
+      </section>
+
+      <section className="history-section speak-history" aria-labelledby="speak-history-heading">
+        <div className="section-heading-row">
+          <div><p className="section-label">Attempt history</p><h2 id="speak-history-heading">Remember what the room asked of you.</h2></div>
+          <span className="ledger-caption">Observed sessions only</span>
+        </div>
+        {attemptHistory.length ? (
+          <div className="speak-history-list">
+            {attemptHistory.map((session) => (
+              <article className="history-row" key={session.id}>
+                <span className="history-dot" aria-hidden="true" />
+                <div>
+                  <strong>{session.scenarioId === selectedScenario?.id ? "This scenario" : session.type}</strong>
+                  <small>{session.startedAt.slice(0, 10)} · {session.metrics?.durationSec === undefined ? "duration not recorded" : `${Math.max(0, Math.round(session.metrics.durationSec / 60))} min`} · {session.metrics?.koreanRatio === undefined ? "ratio not recorded" : `${Math.round(session.metrics.koreanRatio * 100)}% Korean`}</small>
+                </div>
+                <span className="history-status">observed</span>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="empty-ledger empty-ledger-tall"><span className="empty-ledger-mark"><Icon name="pulse" size={18} /></span><div><strong>{data?.sessions ? "No attempts for this room yet" : "Attempt history waits for sign-in"}</strong><p>{data?.sessions ? "Record a scenario turn to leave a durable trace of duration, Korean ratio, repairs, and escapes." : "Reference scenarios stay usable now; connected sessions appear here once the private workspace loads."}</p></div></div>
+        )}
       </section>
     </div>
   );

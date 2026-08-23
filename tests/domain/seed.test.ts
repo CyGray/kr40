@@ -43,6 +43,39 @@ test("Day 1 seed is modest, typed, and Hangul-first", () => {
   }
 });
 
+test("Day 1 content keeps canonical IDs while covering respectful conference repair", () => {
+  const items = new Map(DAY1_LANGUAGE_ITEMS.map((item) => [item.id, item]));
+  for (const id of [
+    "day1-student",
+    "day1-research",
+    "day1-major",
+    "day1-repeat",
+    "day1-slowly",
+    "day1-uncertain-formal",
+    "day1-confirm-understanding",
+    "day1-data",
+    "day1-accuracy",
+    "day1-presentation",
+    "day1-meet-formal",
+    "day1-meaning-question-formal",
+    "day1-professor-thanks",
+    "day1-understood-back",
+  ]) {
+    assert.ok(items.has(id), `missing stable/additive seed item: ${id}`);
+  }
+  assert.equal(items.get("day1-major")?.english, "I am studying computer science.");
+  assert.equal(items.get("day1-slowly")?.korean, "조금만 천천히 말씀해 주세요.");
+  assert.equal(items.get("day1-uncertain-formal")?.korean, "잘 모르겠습니다.");
+  assert.equal(items.get("day1-confirm-understanding")?.korean, "제가 이해한 내용이 맞나요?");
+  assert.equal(items.get("day1-details-open")?.korean, "데이터셋과 실험 결과는 아직 확인이 필요해요.");
+  assert.equal(items.get("day1-method-question")?.english, "Please briefly explain the method and results.");
+  assert.ok(DAY1_CURRICULUM.activities[1]?.itemIds?.includes("day1-professor-thanks"));
+  assert.ok(DAY1_CURRICULUM.activities[1]?.itemIds?.includes("day1-understood-back"));
+  const formalRepair = CONFERENCE_CONTEXT_SEED.repairPhrases;
+  assert.ok(formalRepair.includes("무슨 뜻인가요?"));
+  assert.ok(formalRepair.includes("제가 이해한 내용이 맞나요?"));
+});
+
 test("Day 1 curriculum preserves Four-Strands targets and references seeded content", () => {
   assert.equal(DAY1_CURRICULUM.date, "2026-08-22");
   assert.equal(DAY1_CURRICULUM.missionDay, 1);
@@ -123,6 +156,20 @@ test("canonical milestone assessments stay available and score-free", () => {
   assert.deepEqual(
     BOSS_BATTLES.map((battle) => battle.missionDay),
     [1, 7, 14, 20, 25, 30, 35, 38, 40],
+  );
+  assert.deepEqual(
+    BOSS_BATTLES.map((battle) => battle.assessmentId),
+    [
+      "day1-baseline",
+      "day7-self-introduction",
+      "day14-guided-conversation",
+      "day20-everyday-conversation",
+      "day25-academic-interests",
+      "day30-ls-face-explanation",
+      "day35-professor-conversation",
+      "day38-conference-simulation",
+      "day40-final-iw-fcv",
+    ],
   );
   assert.equal(new Set(BOSS_BATTLES.map((battle) => battle.assessmentId)).size, BOSS_BATTLES.length);
   assert.equal(BOSS_BATTLES[0]!.type, "baseline");

@@ -1,4 +1,4 @@
-import type { Firestore } from "firebase-admin/firestore";
+import { FieldPath, type Firestore } from "firebase-admin/firestore";
 
 import {
   assertUserUid,
@@ -16,7 +16,8 @@ type ExportCollectionName =
   | "assessments"
   | "dailyLogs"
   | "scenarios"
-  | "curriculum";
+  | "curriculum"
+  | "checkpoints";
 
 export type LearnerExportDocument = {
   id: string;
@@ -35,6 +36,7 @@ export type LearnerDataExport = {
   dailyLogs: LearnerExportDocument[];
   scenarios: LearnerExportDocument[];
   curriculum: LearnerExportDocument[];
+  checkpoints: LearnerExportDocument[];
   conferenceContext: Record<string, unknown> | null;
   summary: Record<string, unknown> | null;
   truncated: Partial<Record<ExportCollectionName, boolean>>;
@@ -55,6 +57,7 @@ const DEFAULT_LIMITS: Readonly<Record<ExportCollectionName, number>> = {
   dailyLogs: 100,
   scenarios: 100,
   curriculum: 40,
+  checkpoints: 40,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -111,6 +114,20 @@ const OPERATION_ENVELOPE_KEYS = new Set([
   "replay",
 ]);
 
+const PRIVATE_EXPORT_KEY_PATTERN = /token|secret|password|credential|authorization|cookie|private|apikey|bearer|admin|operation|idempotency|requesthash|requestid|replay|internal|semanticfingerprint/i;
+
+function isPrivateExportKey(key: string): boolean {
+  const normalized = key.replace(/[^a-z0-9]/gi, "").toLowerCase();
+  return (
+    ALWAYS_PRIVATE_EXPORT_KEYS.has(key) ||
+    ALWAYS_PRIVATE_EXPORT_KEYS.has(normalized) ||
+    OPERATION_ENVELOPE_KEYS.has(key) ||
+    OPERATION_ENVELOPE_KEYS.has(normalized) ||
+    key.toLowerCase() === "operation" ||
+    PRIVATE_EXPORT_KEY_PATTERN.test(normalized)
+  );
+}
+
 /** Remove replay/operation metadata without hiding legitimate learner fields. */
 function scrubExportOperationalFields(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(scrubExportOperationalFields);
@@ -118,8 +135,7 @@ function scrubExportOperationalFields(value: unknown): unknown {
 
   return Object.fromEntries(
     Object.entries(value).flatMap(([key, entry]) => {
-      if (ALWAYS_PRIVATE_EXPORT_KEYS.has(key) || OPERATION_ENVELOPE_KEYS.has(key)) return [];
-      if (key === "operation") return [];
+      if (isPrivateExportKey(key)) return [];
       return [[key, scrubExportOperationalFields(entry)]];
     }),
   );
@@ -166,6 +182,7 @@ export async function exportLearnerData(
     "dailyLogs",
     "scenarios",
     "curriculum",
+    "checkpoints",
   ];
   const collectionMap = {
     items: "languageItems",
@@ -176,12 +193,18 @@ export async function exportLearnerData(
     dailyLogs: "dailyLogs",
     scenarios: "scenarios",
     curriculum: "curriculum",
+    checkpoints: "checkpoints",
   } as const;
   const limits = Object.fromEntries(
     names.map((name) => [name, safeLimit(options.limits?.[name], DEFAULT_LIMITS[name])]),
   ) as Record<ExportCollectionName, number>;
   const [collectionSnapshots, conferenceSnapshot, summarySnapshot] = await Promise.all([
-    Promise.all(names.map((name) => userCollection(firestore, safeUid, collectionMap[name]).get())),
+    Promise.all(names.map((name) =>
+      userCollection(firestore, safeUid, collectionMap[name])
+        .orderBy(FieldPath.documentId())
+        .limit(limits[name] + 1)
+        .get(),
+    )),
     conferenceContextRef(firestore, safeUid).get(),
     summaryRef(firestore, safeUid).get(),
   ]);
@@ -193,7 +216,9 @@ export async function exportLearnerData(
     .filter((name, index) => collectionSnapshots[index]!.size > limits[name])
     .map((name) => [name, true])) as Partial<Record<ExportCollectionName, boolean>>;
   const exportedAt = options.exportedAt ?? new Date().toISOString();
-  if (Number.isNaN(Date.parse(exportedAt))) throw new Error("Invalid export timestamp");
+  if (typeof exportedAt !== "string" || exportedAt.length > 64 || Number.isNaN(Date.parse(exportedAt))) {
+    throw new Error("Invalid export timestamp");
+  }
   const conference = scrubExportOperationalFields(jsonSafe(conferenceSnapshot.exists ? conferenceSnapshot.data() : null));
   const summary = scrubExportOperationalFields(jsonSafe(summarySnapshot.exists ? summarySnapshot.data() : null));
   return {

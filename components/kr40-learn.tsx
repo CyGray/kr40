@@ -24,7 +24,7 @@ import {
 } from "@/src/domain/types";
 
 type TypeFilter = "all" | LearningItemTypeValue;
-type StageFilter = "all" | MasteryStageValue | "due";
+type StageFilter = "all" | MasteryStageValue | "due" | "productive-gap";
 type ReviewMode = "recognition" | "production";
 type ReviewOutcome = "success" | "missed";
 
@@ -77,6 +77,7 @@ const STAGE_FILTERS: Array<{ value: StageFilter; label: string }> = [
   { value: MasteryStage.PRODUCTIVE, label: "Productive" },
   { value: MasteryStage.AUTOMATIC, label: "Automatic" },
   { value: "due", label: "Due" },
+  { value: "productive-gap", label: "Productive gap" },
 ];
 
 const STAGE_LABELS: Record<MasteryStageValue, string> = {
@@ -94,6 +95,15 @@ function typeLabel(type: LearningItemTypeValue) {
   return "Grammar";
 }
 
+function normalizedSearch(value: string): string {
+  return value.trim().toLocaleLowerCase().normalize("NFKC");
+}
+
+function hasProductiveGap(itemId: string, itemProgress: Kr40ViewData["itemProgress"]): boolean {
+  const progress = itemProgress?.[itemId];
+  return Boolean(progress && progress.receptiveMastery > progress.productiveMastery);
+}
+
 export function Kr40Learn({
   snapshot,
   status,
@@ -107,6 +117,7 @@ export function Kr40Learn({
 }) {
   const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
   const [stageFilter, setStageFilter] = useState<StageFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
   const [openedItems, setOpenedItems] = useState<Set<string>>(new Set());
   const [revealedItems, setRevealedItems] = useState<Set<string>>(new Set());
   const [recordedItems, setRecordedItems] = useState<Set<string>>(new Set());
@@ -118,11 +129,15 @@ export function Kr40Learn({
     () => items.filter((item) => {
       const stage = itemStage(item.id, data?.itemProgress);
       const due = itemIsDue(item.id, data?.itemProgress, snapshot.domain.dueItemIds);
+      const productiveGap = hasProductiveGap(item.id, data?.itemProgress);
       const typeMatches = typeFilter === "all" || item.type === typeFilter;
-      const stageMatches = stageFilter === "all" || (stageFilter === "due" ? due : stage === stageFilter);
-      return typeMatches && stageMatches;
+      const stageMatches = stageFilter === "all"
+        || (stageFilter === "due" ? due : stageFilter === "productive-gap" ? productiveGap : stage === stageFilter);
+      const query = normalizedSearch(searchQuery);
+      const searchMatches = !query || normalizedSearch([item.korean, item.english, ...item.tags, item.notes ?? ""].join(" ")).includes(query);
+      return typeMatches && stageMatches && searchMatches;
     }),
-    [data?.itemProgress, items, snapshot.domain.dueItemIds, stageFilter, typeFilter],
+    [data?.itemProgress, items, searchQuery, snapshot.domain.dueItemIds, stageFilter, typeFilter],
   );
 
   function openReview(itemId: string) {
@@ -224,6 +239,21 @@ export function Kr40Learn({
           <p>{previewOnly ? "Preview vocabulary shows the shape of the inventory only. No stage or mastery is claimed until a projection supplies item progress." : "Stages below come from itemProgress derived from evidence. The UI never writes a stage."}</p>
         </div>
         <div className="learn-filters">
+          <div className="filter-group learn-search-group">
+            <label className="filter-label" htmlFor="learn-local-search">Local search</label>
+            <div className="learn-search-row">
+              <input
+                id="learn-local-search"
+                type="search"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder="한국어, English, or tag"
+                autoComplete="off"
+              />
+              {searchQuery ? <button className="quiet-button" type="button" onClick={() => setSearchQuery("")}>Clear</button> : null}
+            </div>
+            <span className="filter-hint">Search stays local to this loaded inventory.</span>
+          </div>
           <div className="filter-group" aria-label="Filter by item type">
             <span className="filter-label">Item type</span>
             <div className="filter-strip">
@@ -249,7 +279,7 @@ export function Kr40Learn({
 
       <section className="inventory-ledger" aria-label="Learning item inventory">
         <div className="inventory-ledger-head">
-          <span>Item</span><span>Type · stage</span><span>Mission tags</span><span>Review action</span>
+          <span>Item</span><span>Type · stage</span><span>Mission tags</span><span>{visibleItems.length} shown · Review action</span>
         </div>
         {visibleItems.length ? visibleItems.map((item) => {
           const stage = itemStage(item.id, data?.itemProgress);
@@ -258,6 +288,8 @@ export function Kr40Learn({
           const revealed = revealedItems.has(item.id);
           const recorded = recordedItems.has(item.id);
           const mode = modeFor(item);
+          const progress = data?.itemProgress?.[item.id];
+          const productiveGap = hasProductiveGap(item.id, data?.itemProgress);
           const successType = mode === "recognition" ? EvidenceType.RECOGNITION_SUCCESS : EvidenceType.PROMPTED_RECALL_SUCCESS;
           const missedType = mode === "recognition" ? EvidenceType.RECOGNITION_FAILURE : EvidenceType.PROMPTED_RECALL_FAILURE;
           const successActionKey = `${controller?.onRecordReview ? "review" : "evidence"}-${item.id}-${successType}`;
@@ -269,7 +301,7 @@ export function Kr40Learn({
                 {opened ? (
                   <>
                     <strong lang={mode === "recognition" ? "ko" : undefined}>{mode === "recognition" ? item.korean : item.english}</strong>
-                    <span>{revealed ? (mode === "recognition" ? item.english : item.korean) : "Answer hidden · retrieve it before revealing."}</span>
+                    <span lang={revealed && mode === "production" ? "ko" : undefined}>{revealed ? (mode === "recognition" ? item.english : item.korean) : "Answer hidden · retrieve it before revealing."}</span>
                   </>
                 ) : (
                   <>
@@ -282,11 +314,11 @@ export function Kr40Learn({
                 <span className={`item-type item-type-${item.type}`}>{typeLabel(item.type)}</span>
                 <small>{previewOnly ? "preview · no stage" : STAGE_LABELS[stage]}</small>
                 <small className="inventory-signal">
-                  {data?.itemProgress?.[item.id]
-                    ? `R ${Math.round(data.itemProgress[item.id].receptiveMastery * 100)} · P ${Math.round(data.itemProgress[item.id].productiveMastery * 100)} · A ${Math.round(data.itemProgress[item.id].automaticity * 100)}`
+                  {progress
+                    ? `R ${Math.round(progress.receptiveMastery * 100)} · P ${Math.round(progress.productiveMastery * 100)} · A ${Math.round(progress.automaticity * 100)}`
                     : "R — · P — · A —"}
                 </small>
-                <small className="inventory-signal">{due ? "Due now" : "Not due"} · conf {Math.round(item.conferenceRelevance * 100)}%</small>
+                <small className={`inventory-signal${productiveGap ? " inventory-gap" : ""}`}>{productiveGap ? "Productive gap · production recommended" : due ? "Due now" : "Not due"} · conf {Math.round(item.conferenceRelevance * 100)}%</small>
               </div>
               <div className="inventory-tags">
                 {item.tags.slice(0, 3).map((tag) => <span key={tag}>{tag}</span>)}
@@ -296,11 +328,11 @@ export function Kr40Learn({
                   <button className={`filter-button${mode === "recognition" ? " filter-button-active" : ""}`} type="button" aria-pressed={mode === "recognition"} onClick={() => chooseMode(item.id, "recognition")}>Recognition</button>
                   <button className={`filter-button${mode === "production" ? " filter-button-active" : ""}`} type="button" aria-pressed={mode === "production"} onClick={() => chooseMode(item.id, "production")}>Production</button>
                 </div>
-                <button className="quiet-button" type="button" onClick={() => openReview(item.id)}>
+                <button className="quiet-button" type="button" aria-expanded={opened} aria-controls={`review-${item.id}`} onClick={() => openReview(item.id)}>
                   {opened ? "Close review" : due ? "Start due review" : "Start review"}
                 </button>
                 {opened ? (
-                  <div className="evidence-actions" aria-label={`Record review outcome for ${item.korean}`}>
+                  <div className="evidence-actions" id={`review-${item.id}`} aria-label={`Record review outcome for ${item.korean}`}>
                     {!revealed && !recorded ? (
                       <>
                         <button className="evidence-button evidence-button-primary" type="button" disabled={!canWrite || controller?.isPending?.(successActionKey)} onClick={() => void record(item, mode, "success")}>
@@ -325,7 +357,7 @@ export function Kr40Learn({
             <span className="empty-ledger-mark" aria-hidden="true"><Icon name="book" size={20} /></span>
             <div>
               <strong>{previewOnly ? "Projection inventory not connected" : "No items match this lens"}</strong>
-              <p>{previewOnly ? "The three lanes are ready. Connect languageItems + derived itemProgress to populate real records." : "Try a wider filter. Mastery remains untouched until evidence is emitted."}</p>
+              <p>{previewOnly ? "The three lanes are ready. Connect languageItems + derived itemProgress to populate real records." : searchQuery ? `No loaded item matches “${searchQuery}”. Try a Korean, English, or tag fragment.` : stageFilter === "productive-gap" ? "No loaded item currently shows receptive knowledge ahead of productive recall." : "Try a wider filter. Mastery remains untouched until evidence is emitted."}</p>
             </div>
           </div>
         )}
@@ -335,7 +367,7 @@ export function Kr40Learn({
         <aside className="learn-principle">
           <span className="section-label">Productive gap</span>
           <h2>Recognition is not a conversation.</h2>
-          <p>Choose recognition or production, attempt before reveal, and record only the narrow event you actually observed. The projection decides how it changes item progress.</p>
+          <p>Search Korean, English, or tags; then choose recognition or production. Productive-gap items default to production, attempt before reveal, and record only the narrow event you actually observed.</p>
           <div className="stage-rail" aria-hidden="true">
             {Object.values(MasteryStage).map((stage) => <span key={stage}>{stage}</span>)}
           </div>

@@ -6,3 +6,4 @@ export * from "./mastery";
 export * from "./readiness";
 export * from "./review";
 export * from "./projection";
+export * from "./history";

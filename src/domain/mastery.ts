@@ -1,40 +1,12 @@
 import { EvidenceResult, EvidenceType, MasteryStage } from "./types";
 import { clampUnit } from "./numbers";
+import { MASTERY_EVIDENCE_DELTAS } from "./tuning";
 import type { Evidence, ItemProgress, ISODateTime } from "./types";
 
-interface EvidenceDelta {
-  receptive: number;
-  productive: number;
-  automaticity: number;
-}
+type EvidenceDelta = (typeof MASTERY_EVIDENCE_DELTAS)[EvidenceType];
 
 function deltaFor(evidence: Evidence): EvidenceDelta {
-  switch (evidence.type) {
-    case EvidenceType.RECOGNITION_SUCCESS:
-      return { receptive: 0.12, productive: 0.02, automaticity: 0 };
-    case EvidenceType.RECOGNITION_FAILURE:
-      return { receptive: -0.08, productive: -0.04, automaticity: 0 };
-    case EvidenceType.PROMPTED_RECALL_SUCCESS:
-      return { receptive: 0.04, productive: 0.15, automaticity: 0.02 };
-    case EvidenceType.PROMPTED_RECALL_FAILURE:
-      return { receptive: -0.04, productive: -0.1, automaticity: -0.04 };
-    case EvidenceType.SPONTANEOUS_PRODUCTION_SUCCESS:
-      return { receptive: 0.03, productive: 0.18, automaticity: 0.12 };
-    case EvidenceType.PRODUCTION_ERROR:
-      return { receptive: 0, productive: -0.12, automaticity: -0.1 };
-    case EvidenceType.LISTENING_COMPREHENSION_SUCCESS:
-      return { receptive: 0.12, productive: 0, automaticity: 0.01 };
-    case EvidenceType.LISTENING_COMPREHENSION_FAILURE:
-      return { receptive: -0.1, productive: 0, automaticity: -0.02 };
-    case EvidenceType.FLUENCY_SUCCESS:
-      return { receptive: 0.02, productive: 0.05, automaticity: 0.16 };
-    case EvidenceType.REPAIR_SUCCESS:
-      return { receptive: 0.01, productive: 0.05, automaticity: 0.03 };
-    case EvidenceType.REPAIR_FAILURE:
-      return { receptive: 0, productive: -0.04, automaticity: -0.03 };
-    case EvidenceType.ENCOUNTER:
-      return { receptive: 0, productive: 0, automaticity: 0 };
-  }
+  return MASTERY_EVIDENCE_DELTAS[evidence.type];
 }
 
 /** Evidence type is the observation; result is its deterministic audit label. */

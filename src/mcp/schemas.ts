@@ -101,7 +101,6 @@ export const getTodayPlanSchema = z
 
 export const getDueItemsSchema = z
   .object({
-    asOf: ISO_TIMESTAMP.optional(),
     limit: z.number().int().min(1).max(100).optional(),
   })
   .strict();
@@ -148,7 +147,6 @@ export const recordLearningSessionToolSchema = z
     type: sessionTypeSchema,
     strand: strandSchema,
     source: SOURCE,
-    timestamp: ISO_TIMESTAMP.optional(),
     durationSec: z.number().int().min(1).max(86_400),
     koreanRatio: z.number().min(0).max(1).optional(),
     englishEscapes: z.number().int().min(0).max(10_000).optional(),
@@ -184,7 +182,6 @@ export const recordEvidenceToolSchema = z
     confidence: z.number().min(0).max(1).optional(),
     latencyMs: z.number().int().min(0).max(600_000).optional(),
     source: SOURCE,
-    timestamp: ISO_TIMESTAMP.optional(),
     sessionId: DOCUMENT_ID.optional(),
     notes: z.string().max(2_000).optional(),
   })
@@ -194,6 +191,35 @@ export const recordEvidenceSchema = recordEvidenceToolSchema.refine(
   (input) => input.result === undefined || input.result === evidenceResultForType(input.type),
   { message: "result must match evidence type", path: ["result"] },
 );
+
+const evidenceBatchObservationSchema = z
+  .object({
+    itemId: DOCUMENT_ID.optional(),
+    skill: skillSchema,
+    type: evidenceTypeSchema,
+    result: resultSchema.optional(),
+    confidence: z.number().min(0).max(1).optional(),
+    latencyMs: z.number().int().min(0).max(600_000).optional(),
+    sessionId: DOCUMENT_ID.optional(),
+    notes: z.string().max(2_000).optional(),
+  })
+  .strict()
+  .refine(
+    (input) => input.result === undefined || input.result === evidenceResultForType(input.type),
+    { message: "result must match evidence type", path: ["result"] },
+  );
+
+/**
+ * Batch adapter deliberately omits source/timestamp: MCP owns both fields.
+ * One root key makes the complete batch the retry unit.
+ */
+export const recordEvidenceBatchSchema = z
+  .object({
+    idempotencyKey: BATCH_ID,
+    sessionId: DOCUMENT_ID.optional(),
+    items: z.array(evidenceBatchObservationSchema).min(1).max(50),
+  })
+  .strict();
 
 const reviewObservationSchema = z
   .object({
@@ -210,7 +236,6 @@ export const recordReviewResultsSchema = z
   .object({
     idempotencyKey: BATCH_ID,
     source: SOURCE,
-    timestamp: ISO_TIMESTAMP.optional(),
     sessionId: DOCUMENT_ID.optional(),
     items: z.array(reviewObservationSchema).min(1).max(50),
   })
@@ -264,8 +289,6 @@ const assessmentObservationToolSchema = z
     assessmentId: DOCUMENT_ID.optional(),
     type: assessmentTypeSchema,
     source: SOURCE,
-    timestamp: ISO_TIMESTAMP.optional(),
-    completedAt: ISO_TIMESTAMP.optional(),
     sessionId: DOCUMENT_ID.optional(),
     scenarioId: DOCUMENT_ID.optional(),
     scores: assessmentScoresSchema,
@@ -290,10 +313,7 @@ export type GetConferenceContextInput = z.infer<typeof getConferenceContextSchem
 // applied by Zod, then the adapter overwrites server-owned fields.
 export type RecordLearningSessionInput = z.input<typeof recordLearningSessionSchema>;
 export type RecordEvidenceInput = z.input<typeof recordEvidenceSchema>;
+export type RecordEvidenceBatchInput = z.input<typeof recordEvidenceBatchSchema>;
 export type RecordReviewResultsInput = z.input<typeof recordReviewResultsSchema>;
 export type RecordConversationAssessmentInput = z.input<typeof recordConversationAssessmentSchema>;
 export type RecordBossBattleInput = z.input<typeof recordBossBattleSchema>;
-
-export function timestampOrNow(value: string | undefined): string {
-  return value ?? new Date().toISOString();
-}

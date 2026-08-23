@@ -1,17 +1,26 @@
+"use client";
+
+import { useState } from "react";
+
 import type { Kr40Snapshot } from "@/app/lib/kr40-baseline";
 import {
   SKILL_LABELS,
+  STRAND_LABELS,
   type Kr40AssessmentView,
   type Kr40Controller,
   type Kr40DataStatus,
+  type Kr40HistoryPoint,
+  type Kr40HistorySkillValue,
   type Kr40ViewData,
 } from "@/app/lib/kr40-view-model";
 import { CANONICAL_MILESTONES } from "@/app/lib/kr40-baseline";
 import { Icon } from "@/components/kr40-icons";
 import { Kr40StatusBanner } from "@/components/kr40-status";
 import {
+  FourStrand,
   Skill,
   type SkillKey,
+  type StrandKey,
 } from "@/src/domain/types";
 
 const SKILL_ORDER: SkillKey[] = [
@@ -40,6 +49,265 @@ function assessmentFor(assessments: Kr40AssessmentView[] | undefined, type: stri
   return assessments?.find((assessment) => assessment.type === type && isRecordedAssessment(assessment));
 }
 
+type HistoryLens = "readiness" | SkillKey;
+
+type HistorySeriesPoint = {
+  date: string;
+  day?: number;
+  value: number;
+  confidence?: number;
+  sourceIndex?: number;
+  sourceTotal?: number;
+};
+
+type HistorySeries = {
+  points: HistorySeriesPoint[];
+  total: number;
+  unknown: number;
+  confidenceKnown: number;
+};
+
+function sortedHistory(history: Kr40HistoryPoint[]): Kr40HistoryPoint[] {
+  return [...history].sort((left, right) => left.date.localeCompare(right.date) || (left.day ?? 0) - (right.day ?? 0));
+}
+
+function skillScore(value: Kr40HistorySkillValue | undefined): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.min(100, Math.max(0, value));
+  if (value === null || value === undefined || typeof value !== "object" || value.known === false || value.score === null) return null;
+  return typeof value.score === "number" && Number.isFinite(value.score)
+    ? Math.min(100, Math.max(0, value.score))
+    : null;
+}
+
+function historySeries(history: Kr40HistoryPoint[], lens: HistoryLens): HistorySeries {
+  const ordered = sortedHistory(history);
+  const points = ordered.flatMap((point, sourceIndex) => {
+    const skill = lens === "readiness" ? undefined : point.skills?.[lens];
+    const value = lens === "readiness"
+      ? point.readinessKnown === false || typeof point.readiness !== "number" ? null : point.readiness
+      : skillScore(skill);
+    if (value === null || !Number.isFinite(value)) return [];
+    const confidence = lens === "readiness"
+      ? point.readinessConfidence
+      : typeof skill === "object" && skill !== null ? skill.confidence : undefined;
+    return [{
+      date: point.date,
+      ...(point.day === undefined ? {} : { day: point.day }),
+      value: Math.min(100, Math.max(0, value)),
+      ...(typeof confidence === "number" && Number.isFinite(confidence) ? { confidence: Math.min(1, Math.max(0, confidence)) } : {}),
+      sourceIndex,
+      sourceTotal: ordered.length,
+    }];
+  });
+  return {
+    points,
+    total: ordered.length,
+    unknown: Math.max(0, ordered.length - points.length),
+    confidenceKnown: points.filter((point) => point.confidence !== undefined).length,
+  };
+}
+
+function readinessPoints(history: Kr40HistoryPoint[]): HistorySeriesPoint[] {
+  return historySeries(history, "readiness").points;
+}
+
+function HistoryTrend({
+  points,
+  label,
+  idPrefix,
+  maxValue = 100,
+  formatValue = (value: number) => `${Math.round(value)}%`,
+}: {
+  points: HistorySeriesPoint[];
+  label: string;
+  idPrefix: string;
+  maxValue?: number;
+  formatValue?: (value: number) => string;
+}) {
+  if (points.length < 2) {
+    return (
+      <div className="history-trend-empty" role="status">
+        <Icon name="trend" size={17} />
+        <span>{points.length === 1 ? `One ${label.toLowerCase()} checkpoint recorded; trend needs another real point.` : `Historical ${label.toLowerCase()} checkpoints will appear here after projection writes them.`}</span>
+      </div>
+    );
+  }
+
+  const width = 320;
+  const left = 16;
+  const right = 304;
+  const top = 10;
+  const bottom = 74;
+  const scale = maxValue > 0 ? maxValue : 1;
+  const coordinates = points.map((point, index) => {
+    const sourceIndex = point.sourceIndex ?? index;
+    const sourceTotal = point.sourceTotal ?? points.length;
+    const x = left + ((right - left) * sourceIndex) / Math.max(1, sourceTotal - 1);
+    const y = bottom - ((bottom - top) * point.value) / scale;
+    return { ...point, x, y };
+  });
+  const segments: string[] = [];
+  let segment: Array<{ x: number; y: number }> = [];
+  coordinates.forEach((point, index) => {
+    const previous = coordinates[index - 1];
+    const sourceIndex = point.sourceIndex ?? index;
+    const previousIndex = previous?.sourceIndex ?? index - 1;
+    if (previous && sourceIndex !== previousIndex + 1) {
+      if (segment.length > 1) segments.push(segment.map((entry) => `${entry.x},${entry.y}`).join(" "));
+      segment = [];
+    }
+    segment.push(point);
+  });
+  if (segment.length > 1) segments.push(segment.map((entry) => `${entry.x},${entry.y}`).join(" "));
+  const description = coordinates.map((point) => `${point.day ? `Day ${point.day}` : point.date}: ${formatValue(point.value)}`).join(", ");
+  return (
+    <figure className="history-trend">
+      <svg viewBox={`0 0 ${width} 90`} role="img" aria-labelledby={`${idPrefix}-trend-title ${idPrefix}-trend-description`}>
+        <title id={`${idPrefix}-trend-title`}>{`${label} checkpoints`}</title>
+        <desc id={`${idPrefix}-trend-description`}>{`Observed ${label.toLowerCase()} values, with no values added between checkpoints: ${description}`}</desc>
+        <line className="trend-guide" x1={left} y1={top} x2={right} y2={top} />
+        <line className="trend-guide" x1={left} y1={bottom} x2={right} y2={bottom} />
+        {segments.map((pointsAttribute, index) => <polyline className="trend-line" points={pointsAttribute} key={`${idPrefix}-segment-${index}`} />)}
+        {coordinates.map((point) => <circle className="trend-point" cx={point.x} cy={point.y} r="4" key={`${point.date}-${point.value}`} />)}
+      </svg>
+      <figcaption><span>earliest</span><span>latest · {formatValue(points[points.length - 1]?.value ?? 0)}</span></figcaption>
+    </figure>
+  );
+}
+
+function ReadinessTrend({ points }: { points: HistorySeriesPoint[] }) {
+  return <HistoryTrend points={points} label="Readiness" idPrefix="readiness" />;
+}
+
+function historyLensLabel(lens: HistoryLens): string {
+  return lens === "readiness" ? "Readiness" : SKILL_LABELS[lens];
+}
+
+function metricPoints(
+  history: Kr40HistoryPoint[],
+  key: "koreanRatio" | "englishEscapes",
+): HistorySeriesPoint[] {
+  return sortedHistory(history).flatMap((point) => {
+    const value = point.metrics?.[key];
+    return typeof value === "number" && Number.isFinite(value)
+      ? [{ date: point.date, ...(point.day === undefined ? {} : { day: point.day }), value: Math.max(0, value) }]
+      : [];
+  });
+}
+
+function ratioPercent(value: number): number {
+  return Math.round(value <= 1 ? value * 100 : value);
+}
+
+function metricFormat(key: "koreanRatio" | "englishEscapes", value: number): string {
+  return key === "koreanRatio" ? `${ratioPercent(value)}%` : `${Math.round(value)}`;
+}
+
+function HistoryMetricReadout({
+  label,
+  points,
+  metric,
+}: {
+  label: string;
+  points: HistorySeriesPoint[];
+  metric: "koreanRatio" | "englishEscapes";
+}) {
+  if (!points.length) {
+    return <div className="history-metric-readout"><div><strong>{label}</strong><small>No recorded checkpoint values</small></div><b className="tabular">—</b></div>;
+  }
+  const first = points[0]?.value ?? 0;
+  const latest = points[points.length - 1]?.value ?? 0;
+  return (
+    <div className="history-metric-readout">
+      <div><strong>{label}</strong><small>{points.length} observed checkpoint{points.length === 1 ? "" : "s"} · {metricFormat(metric, first)} → {metricFormat(metric, latest)}</small></div>
+      <b className="tabular">{metricFormat(metric, latest)}</b>
+    </div>
+  );
+}
+
+function ProductiveCountGrowth({ history }: { history: Kr40HistoryPoint[] }) {
+  const points = sortedHistory(history).flatMap((point) => {
+    const value = point.productiveCounts?.productive;
+    return typeof value === "number" && Number.isFinite(value)
+      ? [{ date: point.date, ...(point.day === undefined ? {} : { day: point.day }), value: Math.max(0, value) }]
+      : [];
+  });
+  if (!points.length) {
+    return (
+      <div className="history-count-growth" aria-labelledby="productive-growth-heading">
+        <div className="history-composition-subhead"><div><span id="productive-growth-heading">Productive count growth</span><small>No productive-count checkpoints recorded</small></div><strong className="tabular">—</strong></div>
+        <p className="history-observation-note">The ledger will show actual productive items when checkpoint data includes them.</p>
+      </div>
+    );
+  }
+  const max = Math.max(1, ...points.map((point) => point.value));
+  const first = points[0]?.value ?? 0;
+  const latest = points[points.length - 1]?.value ?? 0;
+  const delta = latest - first;
+  return (
+    <div className="history-count-growth" aria-labelledby="productive-growth-heading">
+      <div className="history-composition-subhead"><div><span id="productive-growth-heading">Productive count growth</span><small>{points.length} observed checkpoint{points.length === 1 ? "" : "s"}</small></div><strong className="tabular">{Math.round(latest)}</strong></div>
+      <ol className="history-bar-list" aria-label="Observed productive item counts by checkpoint">
+        {points.slice(-8).map((point) => <li key={`${point.date}-${point.value}`}><span className="history-bar-label">{point.day ? `D${point.day}` : point.date.slice(5)}</span><span className="history-bar-track"><span style={{ width: `${Math.min(100, Math.max(0, (point.value / max) * 100))}%` }} /></span><strong className="tabular">{Math.round(point.value)}</strong></li>)}
+      </ol>
+      <p className="history-observation-note">{points.length === 1 ? "One real point so far; growth needs another checkpoint." : `Observed change: ${delta >= 0 ? "+" : ""}${Math.round(delta)} items. Missing dates are not estimated.`}</p>
+    </div>
+  );
+}
+
+function practiceMinutes(point: Kr40HistoryPoint): number | undefined {
+  const learningMinutes = point.metrics?.learningMinutes;
+  if (typeof learningMinutes === "number" && Number.isFinite(learningMinutes)) return Math.max(0, learningMinutes);
+  const strandMinutes = point.minutes ? Object.values(point.minutes).filter((value): value is number => typeof value === "number" && Number.isFinite(value)) : [];
+  return strandMinutes.length ? strandMinutes.reduce((sum, value) => sum + Math.max(0, value), 0) : undefined;
+}
+
+function trailingHistory(history: Kr40HistoryPoint[]): { points: Kr40HistoryPoint[]; label: string } {
+  const ordered = sortedHistory(history);
+  const latest = ordered[ordered.length - 1];
+  if (!latest) return { points: [], label: "trailing window" };
+  const latestTime = Date.parse(`${latest.date}T00:00:00Z`);
+  if (!Number.isFinite(latestTime)) return { points: ordered.slice(-7), label: "last 7 recorded checkpoints" };
+  return {
+    points: ordered.filter((point) => {
+      const time = Date.parse(`${point.date}T00:00:00Z`);
+      return Number.isFinite(time) && time >= latestTime - 6 * 86_400_000 && time <= latestTime;
+    }),
+    label: "trailing 7-day window",
+  };
+}
+
+function StrandBalance({ point }: { point: Kr40HistoryPoint | undefined }) {
+  const strands = Object.values(FourStrand) as StrandKey[];
+  const minutes = strands.map((strand) => ({ strand, value: point?.minutes?.[strand] }));
+  const known = minutes.filter((entry): entry is { strand: StrandKey; value: number } => typeof entry.value === "number" && Number.isFinite(entry.value));
+  if (!known.length) return <p className="history-observation-note">No Four-Strands minutes on the latest recorded checkpoint.</p>;
+  const total = known.reduce((sum, entry) => sum + Math.max(0, entry.value), 0);
+  return (
+    <div className="strand-balance" aria-label="Four-Strands minutes from the latest checkpoint">
+      <div className="strand-balance-bar" aria-hidden="true">{known.map((entry) => <span className={`strand-segment strand-segment-${entry.strand}`} key={entry.strand} style={{ width: `${total ? (Math.max(0, entry.value) / total) * 100 : 0}%` }} />)}</div>
+      <ul>{minutes.map((entry) => <li key={entry.strand}><span><i className={`strand-key strand-key-${entry.strand}`} aria-hidden="true" />{STRAND_LABELS[entry.strand]}</span><strong className="tabular">{entry.value === undefined ? "—" : `${Math.round(entry.value)}m`}</strong></li>)}</ul>
+    </div>
+  );
+}
+
+function PracticeVolume({ history }: { history: Kr40HistoryPoint[] }) {
+  const window = trailingHistory(history);
+  const observed = window.points.flatMap((point) => {
+    const minutes = practiceMinutes(point);
+    return minutes === undefined ? [] : [{ point, minutes }];
+  });
+  const latestWithMinutes = [...sortedHistory(history)].reverse().find((point) => point.minutes && Object.keys(point.minutes).length);
+  const total = observed.reduce((sum, entry) => sum + entry.minutes, 0);
+  return (
+    <div className="history-practice-composition">
+      <div className="history-composition-subhead"><div><span id="practice-volume-heading">Practice volume</span><small>{observed.length ? `${window.label} · ${observed.length} observed checkpoint${observed.length === 1 ? "" : "s"}` : "No learning-minute checkpoints recorded"}</small></div><strong className="tabular">{observed.length ? `${Math.round(total)}m` : "—"}</strong></div>
+      <div className="history-balance-heading"><span>Four-Strands balance</span><small>latest checkpoint with minutes</small></div>
+      <StrandBalance point={latestWithMinutes} />
+    </div>
+  );
+}
+
 export function Kr40Progress({
   snapshot,
   status,
@@ -64,6 +332,15 @@ export function Kr40Progress({
   const outputRepairAttempts = observedOutputSessions.reduce((total, session) => total + (session.metrics?.repairAttempts ?? 0), 0);
   const outputSuccessfulRepairs = observedOutputSessions.reduce((total, session) => total + (session.metrics?.successfulRepairs ?? 0), 0);
   const floorCount = snapshot.strands.filter((strand) => strand.minutes >= strand.minimumMinutes).length;
+  const history = data?.history ?? [];
+  const [historyLens, setHistoryLens] = useState<HistoryLens>("readiness");
+  const historyPoints = readinessPoints(history);
+  const selectedHistory = historySeries(history, historyLens);
+  const koreanHistory = metricPoints(history, "koreanRatio");
+  const escapeHistory = metricPoints(history, "englishEscapes");
+  const historyConfidenceNote = selectedHistory.confidenceKnown
+    ? `${selectedHistory.confidenceKnown} observed checkpoint${selectedHistory.confidenceKnown === 1 ? " has" : "s have"} confidence metadata.`
+    : "Confidence metadata is not recorded for this lens yet.";
 
   return (
     <div className="kr40-view kr40-progress" aria-busy={status === "loading"}>
@@ -138,7 +415,32 @@ export function Kr40Progress({
           </div>
           <p>{snapshot.momentum.note}</p>
           <p>{observedOutputSessions.length ? `Observed speaking: ${outputDurationMinutes} min · ${outputKoreanRatio === null ? "Korean ratio pending" : `${outputKoreanRatio}% Korean`} · ${outputEnglishEscapes} English escapes · ${outputSuccessfulRepairs}/${outputRepairAttempts || "—"} repairs.` : "Observed speaking metrics await a workspace session snapshot."}</p>
-          <p>Readiness trend: awaiting historical checkpoints from the projection.</p>
+          <div className="history-trend-panel" aria-labelledby="readiness-trend-heading">
+            <div className="history-trend-heading"><span id="readiness-trend-heading">Readiness trend</span><small>{history.length ? `${historyPoints.length} observed · ${history.length - historyPoints.length} unknown` : "No history loaded"}</small></div>
+            <ReadinessTrend points={historyPoints} />
+          </div>
+        </div>
+      </section>
+
+      <section className="history-composition" aria-labelledby="history-composition-heading">
+        <div className="section-heading-row history-composition-heading-row">
+          <div><p className="section-label">Checkpoint composition</p><h2 id="history-composition-heading">Follow the signal, checkpoint by checkpoint.</h2><p className="history-composition-lede">Only persisted values appear here. Unknown skill days stay unknown; no dates or scores are filled between them.</p></div>
+          <label className="history-lens-control" htmlFor="history-lens"><span>History lens</span><select id="history-lens" value={historyLens} onChange={(event) => setHistoryLens(event.target.value as HistoryLens)}><option value="readiness">Readiness</option>{SKILL_ORDER.map((skill) => <option value={skill} key={skill}>{SKILL_LABELS[skill]}</option>)}</select></label>
+        </div>
+        <div className="history-composition-grid">
+          <div className="history-lens-panel" aria-labelledby="history-lens-heading">
+            <div className="history-trend-heading"><span id="history-lens-heading">{historyLensLabel(historyLens)} history</span><small>{selectedHistory.total ? `${selectedHistory.points.length} observed · ${selectedHistory.unknown} unknown` : "No checkpoints loaded"}</small></div>
+            <HistoryTrend points={selectedHistory.points} label={historyLensLabel(historyLens)} idPrefix="selected-history" />
+            <p className="history-observation-note">{selectedHistory.total ? `${selectedHistory.unknown ? `${selectedHistory.unknown} checkpoint${selectedHistory.unknown === 1 ? " remains" : "s remain"} unknown or missing for this lens. ` : ""}${historyConfidenceNote} No interpolation is used.` : "History will appear after real checkpoint writes reach this workspace."}</p>
+          </div>
+          <div className="history-composition-side">
+            <ProductiveCountGrowth history={history} />
+            <div className="history-metric-readouts" aria-label="Language practice checkpoint metrics">
+              <HistoryMetricReadout label="Korean ratio" points={koreanHistory} metric="koreanRatio" />
+              <HistoryMetricReadout label="English escapes" points={escapeHistory} metric="englishEscapes" />
+            </div>
+            <PracticeVolume history={history} />
+          </div>
         </div>
       </section>
 

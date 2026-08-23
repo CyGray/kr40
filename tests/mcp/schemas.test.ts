@@ -7,6 +7,7 @@ import {
   recordBossBattleSchema,
   recordConversationAssessmentSchema,
   recordEvidenceSchema,
+  recordEvidenceBatchSchema,
   recordLearningSessionSchema,
   recordReviewResultsSchema,
   searchLanguageItemsSchema,
@@ -24,6 +25,7 @@ test("learning sessions require type and Four-Strands identity while metrics sta
   assert.equal(parsed.type, "conversation");
   assert.equal(parsed.strand, "output");
   assert.equal(parsed.koreanRatio, undefined);
+  assert.equal(recordLearningSessionSchema.safeParse({ ...parsed, timestamp: "2026-08-22T01:00:00.000Z" }).success, false);
   assert.equal(recordLearningSessionSchema.safeParse({
     idempotencyKey: "missing-contract",
     durationSec: 600,
@@ -52,6 +54,7 @@ test("evidence accepts observations but rejects direct derived-score mutation", 
 
   assert.equal(observation.source, "chatgpt_mcp");
   assert.equal(observation.result, undefined);
+  assert.equal(recordEvidenceSchema.safeParse({ ...observation, timestamp: "2026-08-22T01:00:00.000Z" }).success, false);
   assert.equal(recordEvidenceSchema.safeParse({
     ...observation,
     mastery: 80,
@@ -62,11 +65,42 @@ test("evidence accepts observations but rejects direct derived-score mutation", 
   }).success, false);
 });
 
-test("coach reads stay narrow and due query carries bounded asOf/limit", () => {
-  assert.equal(getDueItemsSchema.safeParse({
-    asOf: "2026-08-22T01:00:00+00:00",
-    limit: 50,
-  }).success, true);
+test("evidence batch is strict, bounded, and evidence-only", () => {
+  const valid = {
+    idempotencyKey: "evidence-batch-2026-08-22-001",
+    items: [{
+      itemId: "research-interest",
+      skill: "speaking",
+      type: "spontaneous_production_success",
+      confidence: 0.9,
+    }],
+  } as const;
+  assert.equal(recordEvidenceBatchSchema.safeParse(valid).success, true);
+  assert.equal(recordEvidenceBatchSchema.safeParse({
+    ...valid,
+    items: Array.from({ length: 51 }, () => valid.items[0]),
+  }).success, false);
+  assert.equal(recordEvidenceBatchSchema.safeParse({
+    ...valid,
+    source: "pwa",
+  }).success, false);
+  assert.equal(recordEvidenceBatchSchema.safeParse({
+    ...valid,
+    timestamp: "2026-08-22T01:00:00.000Z",
+  }).success, false);
+  assert.equal(recordEvidenceBatchSchema.safeParse({
+    ...valid,
+    readiness: 100,
+  }).success, false);
+  assert.equal(recordEvidenceBatchSchema.safeParse({
+    ...valid,
+    items: [{ ...valid.items[0], result: "failure" }],
+  }).success, false);
+});
+
+test("coach reads stay narrow and due query is current-only and bounded", () => {
+  assert.equal(getDueItemsSchema.safeParse({ limit: 50 }).success, true);
+  assert.equal(getDueItemsSchema.safeParse({ asOf: "2026-08-22T01:00:00+00:00" }).success, false);
   assert.equal(getDueItemsSchema.safeParse({ limit: 101 }).success, false);
   assert.equal(searchLanguageItemsSchema.safeParse({ query: "연구", type: "chunk" }).success, true);
   assert.equal(searchLanguageItemsSchema.safeParse({ query: "research", firestorePath: "users/x" }).success, false);
@@ -86,6 +120,10 @@ test("review batch and assessment schemas reject direct derived-state fields", (
     ...review.data,
     mastery: 80,
   }).success, false);
+  assert.equal(recordReviewResultsSchema.safeParse({
+    ...review.data,
+    timestamp: "2026-08-22T01:00:00.000Z",
+  }).success, false);
 
   const assessment = {
     idempotencyKey: "assessment-001",
@@ -94,6 +132,10 @@ test("review batch and assessment schemas reject direct derived-state fields", (
     metrics: { durationSec: 600, repairAttempts: 2, successfulRepairs: 1 },
   } as const;
   assert.equal(recordConversationAssessmentSchema.safeParse(assessment).success, true);
+  assert.equal(recordConversationAssessmentSchema.safeParse({
+    ...assessment,
+    timestamp: "2026-08-22T01:00:00.000Z",
+  }).success, false);
   assert.equal(recordBossBattleSchema.safeParse({ ...assessment, readiness: 90 }).success, false);
   assert.equal(recordConversationAssessmentSchema.safeParse({
     ...assessment,

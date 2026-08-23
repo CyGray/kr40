@@ -68,6 +68,13 @@ service cloud.firestore {
         allow write: if false;
       }
 
+      // Checkpoints are derived history. Browser clients may read only their
+      // own records; all creation, revision, and finalization stays server-owned.
+      match /checkpoints/{date} {
+        allow read: if ownUser(uid);
+        allow write: if false;
+      }
+
       match /itemProgress/{itemId} {
         allow read: if ownUser(uid);
         allow write: if false;

@@ -8,14 +8,44 @@ import {
   type AdaptiveDailyPlanInput,
   type CurriculumActivity,
   type CurriculumPlan,
+  type NextBestActionDiagnostics,
   type StrandKey,
 } from "../../domain/types";
-import { assertDateKey, assertUserUid, curriculumRef } from "./paths";
+import { toMissionDate } from "../../domain/mission";
+import { assertDateKey, assertUserUid, curriculumRef, todayDateKey } from "./paths";
 
 type RecordLike = Record<string, unknown>;
 
 function isRecord(value: unknown): value is RecordLike {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function stableJson(value: unknown): string {
+  if (value === undefined) return "undefined";
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  return `{${Object.entries(value as RecordLike)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, entry]) => `${JSON.stringify(key)}:${stableJson(entry)}`)
+    .join(",")}}`;
+}
+
+function planSemanticValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(planSemanticValue);
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => key !== "generatedAt" && key !== "updatedAt")
+      .map(([key, entry]) => [key, planSemanticValue(entry)]),
+  );
+}
+
+function missionDateFor(value: string): string | undefined {
+  try {
+    return toMissionDate(value);
+  } catch {
+    return undefined;
+  }
 }
 
 function stringList(value: unknown): string[] {
@@ -37,6 +67,15 @@ function activityType(value: unknown, fallback: StrandKey): CurriculumActivity["
   return fallback;
 }
 
+function diagnostics(value: unknown): NextBestActionDiagnostics | undefined {
+  if (!isRecord(value) || typeof value.priority !== "number") return undefined;
+  const reasons = stringList(value.reasons);
+  const sourceSignals = stringList(value.sourceSignals);
+  const candidateSummary = stringList(value.candidateSummary);
+  if (reasons.length === 0 && sourceSignals.length === 0 && candidateSummary.length === 0) return undefined;
+  return { priority: value.priority, reasons, sourceSignals, candidateSummary };
+}
+
 function activityFromFirestore(value: unknown): CurriculumActivity | undefined {
   if (!isRecord(value)) return undefined;
   const activityStrand = strand(value.strand);
@@ -55,6 +94,10 @@ function activityFromFirestore(value: unknown): CurriculumActivity | undefined {
     ...(typeof value.status === "string" ? { status: value.status as CurriculumActivity["status"] } : {}),
     ...(typeof value.explanation === "string" ? { explanation: value.explanation } : {}),
     ...(stringList(value.signals).length > 0 ? { signals: stringList(value.signals) } : {}),
+    ...(diagnostics(value.diagnostics) ? { diagnostics: diagnostics(value.diagnostics) } : {}),
+    ...(stringList(value.reasons).length > 0 ? { reasons: stringList(value.reasons) } : {}),
+    ...(stringList(value.sourceSignals).length > 0 ? { sourceSignals: stringList(value.sourceSignals) } : {}),
+    ...(stringList(value.candidateSummary).length > 0 ? { candidateSummary: stringList(value.candidateSummary) } : {}),
   };
 }
 
@@ -69,17 +112,24 @@ export function curriculumPlanFromFirestore(
     .map(activityFromFirestore)
     .filter((entry): entry is CurriculumActivity => entry !== undefined);
   if (activities.length === 0) return undefined;
+  const nextBestAction = activityFromFirestore(value.nextBestAction);
+  const stretch = activityFromFirestore(value.stretch);
   return {
     id: typeof value.id === "string" ? value.id : `day-${String(missionDay).padStart(2, "0")}-adaptive`,
     date,
     missionDay,
     activities,
+    ...(value.mode === "full" || value.mode === "minimum" ? { mode: value.mode } : {}),
+    ...(typeof value.totalTargetMinutes === "number" ? { totalTargetMinutes: value.totalTargetMinutes } : {}),
+    ...(value.minimumDay === true ? { minimumDay: true } : {}),
     ...(stringList(value.focus).length > 0 ? { focus: stringList(value.focus) } : {}),
     ...(value.adaptive === true ? { adaptive: true } : {}),
     ...(stringList(value.productiveReviewItemIds).length > 0
       ? { productiveReviewItemIds: stringList(value.productiveReviewItemIds) }
       : {}),
     ...(Array.isArray(value.adaptiveSignals) ? { adaptiveSignals: stringList(value.adaptiveSignals) } : {}),
+    ...(nextBestAction ? { nextBestAction } : {}),
+    ...(stretch ? { stretch } : {}),
     ...(typeof value.generatedAt === "string" ? { generatedAt: value.generatedAt } : {}),
     ...(typeof value.updatedAt === "string" ? { updatedAt: value.updatedAt } : {}),
   };
@@ -95,6 +145,11 @@ export type DailyPlanProjectionInput = Omit<AdaptiveDailyPlanInput, "basePlan"> 
   basePlan?: CurriculumPlan;
 };
 
+export type DualCurriculumPlan = CurriculumPlan & {
+  fullPlan: CurriculumPlan;
+  minimumPlan: CurriculumPlan;
+};
+
 /** Pure adapter entry point used by repository rebuilds and unit tests. */
 export function deriveCurrentDailyPlan(input: DailyPlanProjectionInput): CurriculumPlan {
   const date = assertDateKey(input.date);
@@ -108,9 +163,47 @@ export async function persistCurrentDailyPlan(
   uid: string,
   db: Firestore,
   input: DailyPlanProjectionInput,
-): Promise<CurriculumPlan> {
+): Promise<DualCurriculumPlan> {
   const safeUid = assertUserUid(uid);
-  const plan = deriveCurrentDailyPlan(input);
-  await curriculumRef(db, safeUid, plan.date).set(plan);
-  return plan;
+  const fullPlan = deriveCurrentDailyPlan({
+    ...input,
+    mode: "full",
+    planMode: "full",
+    dayMode: "full",
+    minimumDay: false,
+    isMinimumDay: false,
+    minimum: false,
+  });
+  const minimumPlan = deriveCurrentDailyPlan({
+    ...input,
+    basePlan: fullPlan,
+    mode: "minimum",
+    planMode: "minimum",
+    dayMode: "minimum",
+    minimumDay: true,
+    isMinimumDay: true,
+    minimum: true,
+  });
+  const persistedPlan: DualCurriculumPlan = {
+    ...fullPlan,
+    fullPlan,
+    minimumPlan,
+  };
+  const planRef = curriculumRef(db, safeUid, fullPlan.date);
+  const existingSnapshot = await planRef.get();
+  const existing = existingSnapshot.exists ? existingSnapshot.data() : undefined;
+  const existingUpdatedAt = isRecord(existing) && typeof existing.updatedAt === "string"
+    ? existing.updatedAt
+    : undefined;
+  const timestampStale = fullPlan.date === todayDateKey() && (
+    !existingUpdatedAt || missionDateFor(existingUpdatedAt) !== fullPlan.date
+  );
+  if (
+    !existing ||
+    stableJson(planSemanticValue(existing)) !== stableJson(planSemanticValue(persistedPlan)) ||
+    timestampStale
+  ) {
+    await planRef.set(persistedPlan);
+  }
+  return persistedPlan;
 }

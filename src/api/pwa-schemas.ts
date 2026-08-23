@@ -2,7 +2,6 @@ import { z } from "zod";
 
 import { evidenceResultForType } from "../domain/mastery";
 
-const ISO_TIMESTAMP = z.string().datetime({ offset: true }).max(64);
 const DATE_KEY = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD")
@@ -19,6 +18,9 @@ export const pwaSnapshotQuerySchema = z
   .object({ date: DATE_KEY.optional() })
   .strict();
 
+// Write schemas intentionally omit timestamp: route adapters stamp receipt
+// time after Firebase auth. Caller-supplied legacy timestamp is rejected by
+// strict parsing and cannot affect mission-day/history derivation.
 const pwaLearningSessionFields = z
   .object({
     idempotencyKey: DOCUMENT_ID,
@@ -34,7 +36,6 @@ const pwaLearningSessionFields = z
       "other",
     ]),
     strand: z.enum(["input", "study", "output", "fluency"]),
-    timestamp: ISO_TIMESTAMP,
     durationSec: z.number().int().min(1).max(86_400),
     koreanRatio: z.number().min(0).max(1).optional(),
     englishEscapes: z.number().int().min(0).max(10_000).optional(),
@@ -90,7 +91,6 @@ const pwaEvidenceFields = z
     result: z.enum(["success", "failure", "partial", "neutral"]).optional(),
     confidence: z.number().min(0).max(1).optional(),
     latencyMs: z.number().int().min(0).max(600_000).optional(),
-    timestamp: ISO_TIMESTAMP,
     sessionId: DOCUMENT_ID.optional(),
     notes: z.string().max(2_000).optional(),
   })
@@ -137,7 +137,6 @@ const pwaReviewObservationSchema = z
 export const pwaReviewResultsSchema = z
   .object({
     idempotencyKey: DOCUMENT_ID,
-    timestamp: ISO_TIMESTAMP,
     sessionId: DOCUMENT_ID.optional(),
     items: z.array(pwaReviewObservationSchema).min(1).max(50),
   })
@@ -203,8 +202,6 @@ const pwaAssessmentFields = z
       "conference_simulation",
       "final_simulation",
     ]),
-    timestamp: ISO_TIMESTAMP,
-    completedAt: ISO_TIMESTAMP.optional(),
     sessionId: DOCUMENT_ID.optional(),
     scenarioId: DOCUMENT_ID.optional(),
     scores: pwaAssessmentScoresSchema,
@@ -213,10 +210,7 @@ const pwaAssessmentFields = z
   })
   .strict();
 
-const pwaAssessmentSchema = pwaAssessmentFields.refine(
-  (input) => input.completedAt === undefined || Date.parse(input.completedAt) >= Date.parse(input.timestamp),
-  { message: "completedAt cannot precede timestamp", path: ["completedAt"] },
-);
+const pwaAssessmentSchema = pwaAssessmentFields;
 
 export const pwaConversationAssessmentSchema = pwaAssessmentSchema;
 export const pwaBossBattleSchema = pwaAssessmentSchema;
@@ -255,7 +249,6 @@ const pwaConferenceResearchSchema = z
 export const pwaConferenceContextSchema = z
   .object({
     idempotencyKey: DOCUMENT_ID,
-    timestamp: ISO_TIMESTAMP,
     me: pwaConferenceMeSchema.optional(),
     research: pwaConferenceResearchSchema.optional(),
     people: z.array(z.string().max(300)).max(50).optional(),

@@ -1,4 +1,4 @@
-const CACHE_NAME = "kr40-static-shell-v0-5";
+const CACHE_NAME = "kr40-static-shell-v1";
 const CACHE_PREFIX = "kr40-static-shell-";
 const OFFLINE_FALLBACK = "/offline.html";
 const OFFLINE_REFERENCE = "/conference-reference.html";
@@ -17,7 +17,17 @@ function isNeverCachePath(pathname) {
     pathname === "/mcp" ||
     pathname.startsWith("/mcp/") ||
     pathname === "/api" ||
-    pathname.startsWith("/api/")
+    pathname.startsWith("/api/") ||
+    pathname === "/auth" ||
+    pathname.startsWith("/auth/") ||
+    pathname === "/oauth" ||
+    pathname.startsWith("/oauth/") ||
+    pathname === "/login" ||
+    pathname.startsWith("/login/") ||
+    pathname === "/logout" ||
+    pathname.startsWith("/logout/") ||
+    pathname === "/token" ||
+    pathname.startsWith("/token/")
   );
 }
 
@@ -29,7 +39,11 @@ function isSafeRequest(request, url) {
   return (
     request.method === "GET" &&
     !request.headers.has("Authorization") &&
+    !request.headers.has("Cookie") &&
     url.origin === self.location.origin &&
+    url.search === "" &&
+    url.username === "" &&
+    url.password === "" &&
     !isNeverCachePath(url.pathname)
   );
 }
@@ -40,7 +54,12 @@ function hasPrivateCacheDirective(headers) {
 }
 
 function isCacheableResponse(response) {
-  return response.ok && !hasPrivateCacheDirective(response.headers);
+  return (
+    response.ok &&
+    !hasPrivateCacheDirective(response.headers) &&
+    !response.headers.has("Set-Cookie") &&
+    !/\bauthorization\b|\bcookie\b/i.test(response.headers.get("Vary") ?? "")
+  );
 }
 
 async function precacheSafeShell() {
@@ -49,7 +68,7 @@ async function precacheSafeShell() {
   await Promise.all(
     SAFE_SHELL.map(async (pathname) => {
       try {
-        const response = await fetch(new Request(pathname, { cache: "no-store" }));
+        const response = await fetch(new Request(pathname, { cache: "no-store", credentials: "omit" }));
         if (isCacheableResponse(response)) {
           await cache.put(pathname, response);
         }

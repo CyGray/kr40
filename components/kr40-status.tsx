@@ -19,9 +19,9 @@ export function Kr40StatusBanner({
         <strong>{copy.label}</strong>
         <p>{copy.detail}</p>
       </div>
-      {status === "error" && controller?.onRetry ? (
+      {(status === "error" || status === "offline") && controller?.onRetry ? (
         <button className="quiet-button" type="button" onClick={() => void controller.onRetry?.()}>
-          Retry
+          {status === "offline" ? "Retry sync" : "Retry"}
         </button>
       ) : null}
     </aside>

@@ -26,6 +26,7 @@ const readableOwnerPaths = [
   `${OWNER_ROOT}/evidence/evidence-1`,
   `${OWNER_ROOT}/sessions/session-1`,
   `${OWNER_ROOT}/dailyLogs/2026-08-22`,
+  `${OWNER_ROOT}/checkpoints/2026-08-22`,
   `${OWNER_ROOT}/itemProgress/item-1`,
   `${OWNER_ROOT}/state/summary`,
   `${OWNER_ROOT}/state/conference`,
@@ -42,6 +43,7 @@ const fixtureData: Readonly<Record<string, Record<string, unknown>>> = {
   [`${OWNER_ROOT}/evidence/evidence-1`]: { evidenceId: "evidence-1", result: "success" },
   [`${OWNER_ROOT}/sessions/session-1`]: { sessionId: "session-1", durationSec: 60 },
   [`${OWNER_ROOT}/dailyLogs/2026-08-22`]: { date: "2026-08-22", minutesByStrand: {} },
+  [`${OWNER_ROOT}/checkpoints/2026-08-22`]: { date: "2026-08-22", readiness: 20, finalized: false },
   [`${OWNER_ROOT}/itemProgress/item-1`]: { itemId: "item-1", stage: "productive" },
   [`${OWNER_ROOT}/state/summary`]: { version: 2, readiness: 10 },
   [`${OWNER_ROOT}/state/conference`]: { projectName: "Verified project" },
@@ -143,6 +145,8 @@ test("browser cannot write derived, bootstrap, or reference collections", async 
   const deniedWrites: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
     [`${OWNER_ROOT}/dailyLogs/2026-08-23`, { date: "2026-08-23" }],
     [`${OWNER_ROOT}/dailyLogs/2026-08-22`, { minutesByStrand: { output: 999 } }],
+    [`${OWNER_ROOT}/checkpoints/2026-08-23`, { date: "2026-08-23", readiness: 100 }],
+    [`${OWNER_ROOT}/checkpoints/2026-08-22`, { readiness: 100 }],
     [`${OWNER_ROOT}/itemProgress/item-2`, { itemId: "item-2", stage: "automatic" }],
     [`${OWNER_ROOT}/state/summary`, { readiness: 100 }],
     [`${OWNER_ROOT}/idempotency/retry-1`, { operation: "record_evidence" }],
@@ -161,6 +165,19 @@ test("browser cannot write derived, bootstrap, or reference collections", async 
   await assertFails(db.doc(`${OWNER_ROOT}/state/summary`).update({ readiness: 100 }));
   await assertFails(db.doc(`${OWNER_ROOT}/state/conference`).update({ projectName: "tampered" }));
   await assertFails(db.doc(`${OWNER_ROOT}/itemProgress/item-1`).delete());
+  await assertFails(db.doc(`${OWNER_ROOT}/checkpoints/2026-08-22`).delete());
+});
+
+test("checkpoint history is owner-readable but cross-user and browser mutations stay denied", async () => {
+  await seedFixtures();
+  const db = ownerDb();
+
+  await assertSucceeds(db.doc(`${OWNER_ROOT}/checkpoints/2026-08-22`).get());
+  await assertFails(db.doc(`users/${OTHER_UID}/checkpoints/2026-08-22`).get());
+  await assertFails(db.doc(`users/${OTHER_UID}/checkpoints/2026-08-22`).set({ readiness: 100 }));
+  await assertFails(db.doc(`${OWNER_ROOT}/checkpoints/2026-08-22`).set({ readiness: 100 }));
+  await assertFails(db.doc(`${OWNER_ROOT}/checkpoints/2026-08-22`).update({ readiness: 100 }));
+  await assertFails(db.doc(`${OWNER_ROOT}/checkpoints/2026-08-22`).delete());
 });
 
 test("browser writes are denied for every user-owned document, including idempotency", async () => {

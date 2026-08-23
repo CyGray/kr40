@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  type ExecutionMode,
   getBaselineSnapshot,
   type PlanActivityView,
   type Kr40Snapshot,
@@ -15,6 +16,10 @@ import {
   type Kr40AssessmentView,
   type Kr40Controller,
   type Kr40DataStatus,
+  type Kr40ExecutionPlanView,
+  type Kr40HistoryPoint,
+  type Kr40HistorySkillValue,
+  type Kr40HistorySkillPoint,
   type LogMinutesIntent,
   type ReviewIntent,
   type SessionIntent,
@@ -24,6 +29,7 @@ import { useKr40Auth } from "@/components/kr40-auth-provider";
 import { Kr40Shell } from "@/components/kr40-shell";
 import { Kr40SignIn } from "@/components/kr40-sign-in";
 import {
+  createPwaIdempotencyKey,
   fetchLearnerWorkspace,
   recordBossBattle,
   recordConversationAssessment,
@@ -78,10 +84,10 @@ function numberValue(value: unknown, fallback: number, min = 0, max = 86_400): n
     : fallback;
 }
 
-function strandValue(value: unknown): StrandKey {
+function strandValue(value: unknown, fallback: StrandKey = FourStrand.OUTPUT): StrandKey {
   return typeof value === "string" && (Object.values(FourStrand) as readonly string[]).includes(value)
     ? value as StrandKey
-    : FourStrand.OUTPUT;
+    : fallback;
 }
 
 function snapshotToDomain(raw: PwaLearnerWorkspace["snapshot"]): LearningSnapshot {
@@ -123,19 +129,251 @@ function snapshotToDomain(raw: PwaLearnerWorkspace["snapshot"]): LearningSnapsho
   };
 }
 
-function planActivitiesFromSnapshot(raw: PwaLearnerWorkspace["snapshot"]): Partial<Record<StrandKey, PlanActivityView>> {
-  const activities: Partial<Record<StrandKey, PlanActivityView>> = {};
-  for (const strand of raw.today.strands) {
-    const activity = recordValue(strand.activity);
-    const title = typeof activity.title === "string" && activity.title.trim() ? activity.title : undefined;
-    if (!title) continue;
-    activities[strand.strand] = {
-      title,
-      ...(typeof activity.reason === "string" ? { reason: activity.reason } : {}),
-      ...(typeof activity.explanation === "string" ? { explanation: activity.explanation } : {}),
-    };
+function activityView(value: unknown, fallbackStrand?: StrandKey): PlanActivityView | undefined {
+  const activity = recordValue(value);
+  const strand = strandValue(activity.strand, fallbackStrand);
+  const title = typeof activity.title === "string" && activity.title.trim() ? activity.title : undefined;
+  if (!title) return undefined;
+  const list = (candidate: unknown): string[] => Array.isArray(candidate)
+    ? candidate.filter((entry): entry is string => typeof entry === "string").slice(0, 20)
+    : [];
+  return {
+    ...(typeof activity.id === "string" ? { id: activity.id } : {}),
+    strand,
+    title,
+    ...(typeof activity.reason === "string" ? { reason: activity.reason } : {}),
+    ...(typeof activity.explanation === "string" ? { explanation: activity.explanation } : {}),
+    ...(typeof activity.targetMinutes === "number" ? { targetMinutes: numberValue(activity.targetMinutes, 40, 1, 240) } : {}),
+    ...(typeof activity.minimumMinutes === "number" ? { minimumMinutes: numberValue(activity.minimumMinutes, 10, 1, 240) } : {}),
+    ...(typeof activity.priority === "number" ? { priority: activity.priority } : {}),
+    ...(typeof activity.status === "string" ? { status: activity.status } : {}),
+    ...(list(activity.signals).length ? { signals: list(activity.signals) } : {}),
+    ...(list(activity.itemIds).length ? { itemIds: list(activity.itemIds) } : {}),
+    ...(list(activity.scenarioIds).length ? { scenarioIds: list(activity.scenarioIds) } : {}),
+  };
+}
+
+function activitiesFromUnknown(value: unknown): Partial<Record<StrandKey, PlanActivityView>> {
+  const result: Partial<Record<StrandKey, PlanActivityView>> = {};
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const activity = activityView(entry);
+      if (activity) result[activity.strand ?? FourStrand.OUTPUT] = activity;
+    }
+    return result;
   }
-  return activities;
+  const record = recordValue(value);
+  for (const [key, entry] of Object.entries(record)) {
+    const fallback = (Object.values(FourStrand) as readonly string[]).includes(key) ? key as StrandKey : undefined;
+    const activity = activityView(entry, fallback);
+    if (activity) result[activity.strand ?? FourStrand.OUTPUT] = activity;
+  }
+  return result;
+}
+
+function activitiesFromTodayStrands(value: unknown): Partial<Record<StrandKey, PlanActivityView>> {
+  const result: Partial<Record<StrandKey, PlanActivityView>> = {};
+  if (!Array.isArray(value)) return result;
+  for (const entry of value) {
+    const strandRecord = recordValue(entry);
+    const strand = strandValue(strandRecord.strand);
+    const activity = activityView(strandRecord.activity, strand);
+    if (activity) result[strand] = activity;
+  }
+  return result;
+}
+
+function planViewFromSource(source: unknown, mode: ExecutionMode): Kr40ExecutionPlanView | undefined {
+  const sourceRecord = recordValue(source);
+  const activities = activitiesFromUnknown(
+    Array.isArray(source)
+      ? source
+      : sourceRecord.activities ?? sourceRecord.strands ?? source,
+  );
+  if (!Object.keys(activities).length) return undefined;
+  const totalTargetMinutes = typeof sourceRecord.totalTargetMinutes === "number"
+    ? numberValue(sourceRecord.totalTargetMinutes, mode === "minimum" ? 40 : 160, 1, 1_000)
+    : mode === "minimum" ? 40 : 160;
+  return {
+    mode,
+    totalTargetMinutes,
+    ...(sourceRecord.minimumDay === true ? { minimumDay: true } : {}),
+    ...(Array.isArray(sourceRecord.focus) ? { focus: sourceRecord.focus.filter((entry): entry is string => typeof entry === "string") } : {}),
+    activities,
+  };
+}
+
+function executionPlansFromSnapshot(raw: PwaLearnerWorkspace["snapshot"]): Partial<Record<ExecutionMode, Kr40ExecutionPlanView>> {
+  const root = recordValue(raw as unknown);
+  const today = recordValue(raw.today as unknown);
+  const currentActivities = activitiesFromTodayStrands(today.strands);
+  const fullSource = today.fullPlan ?? today.full ?? today.fullActivities ?? root.fullPlan ?? root.full ?? today.activities;
+  const minimumSource = today.minimumPlan ?? today.minimum ?? today.minimumActivities ?? root.minimumPlan ?? root.minimum;
+  const full = planViewFromSource(fullSource, "full") ?? (Object.keys(currentActivities).length
+    ? { mode: "full", totalTargetMinutes: 160, activities: currentActivities }
+    : undefined);
+  const providedMinimum = planViewFromSource(minimumSource, "minimum");
+  const minimum = providedMinimum ?? (full
+    ? {
+        mode: "minimum" as const,
+        totalTargetMinutes: 40,
+        minimumDay: true,
+        activities: Object.fromEntries(
+          Object.entries(full.activities).map(([key, activity]) => [key, activity ? {
+            ...activity,
+            targetMinutes: activity.minimumMinutes ?? 10,
+          } : activity]),
+        ) as Partial<Record<StrandKey, PlanActivityView>>,
+      }
+    : undefined);
+  return {
+    ...(full ? { full } : {}),
+    ...(minimum ? { minimum } : {}),
+  };
+}
+
+function planActivitiesFromSnapshot(raw: PwaLearnerWorkspace["snapshot"]): Partial<Record<StrandKey, PlanActivityView>> {
+  return executionPlansFromSnapshot(raw).full?.activities ?? {};
+}
+
+const HISTORY_SKILLS: readonly SkillKey[] = [
+  "listening",
+  "speaking",
+  "productiveVocabulary",
+  "grammarChunks",
+  "automaticity",
+  "pronunciation",
+  "conference",
+];
+
+const HISTORY_COUNT_KEYS = ["recognized", "recallable", "productive", "automatic"] as const;
+
+function finiteHistoryNumber(value: unknown, min = 0, max = 86_400): number | undefined {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.min(max, Math.max(min, value))
+    : undefined;
+}
+
+function historyNumberMap<T extends string>(value: unknown, keys: readonly T[], max = 86_400): Partial<Record<T, number>> {
+  const source = recordValue(value);
+  const result: Partial<Record<T, number>> = {};
+  for (const key of keys) {
+    const number = finiteHistoryNumber(source[key], 0, max);
+    if (number !== undefined) result[key] = number;
+  }
+  return result;
+}
+
+function historySkillValue(value: unknown, metadata: unknown): Kr40HistorySkillPoint | number | null | undefined {
+  const source = recordValue(value);
+  const metadataRecord = recordValue(metadata);
+  const hasValue = value !== undefined;
+  const hasMetadata = Object.keys(metadataRecord).length > 0;
+  if (!hasValue && !hasMetadata) return undefined;
+
+  const scoreCandidate = Object.prototype.hasOwnProperty.call(source, "score")
+    ? source.score
+    : Object.prototype.hasOwnProperty.call(source, "value")
+      ? source.value
+      : Object.prototype.hasOwnProperty.call(metadataRecord, "score")
+        ? metadataRecord.score
+        : value;
+  const score = scoreCandidate === null
+    ? null
+    : finiteHistoryNumber(scoreCandidate, 0, 100);
+  const known = typeof source.known === "boolean"
+    ? source.known
+    : typeof metadataRecord.known === "boolean"
+      ? metadataRecord.known
+      : score !== undefined && score !== null;
+  const confidence = finiteHistoryNumber(
+    source.confidence ?? metadataRecord.confidence,
+    0,
+    1,
+  );
+
+  if (!hasMetadata && Object.keys(source).length === 0 && (typeof value === "number" || value === null)) {
+    return value;
+  }
+  return {
+    ...(score !== undefined ? { score } : {}),
+    ...(known !== undefined ? { known } : {}),
+    ...(confidence === undefined ? {} : { confidence }),
+  };
+}
+
+function historyPointFromUnknown(value: unknown): Kr40HistoryPoint | undefined {
+  const source = recordValue(value);
+  const date = validString(source.date) ?? validString(source.missionDate) ?? validString(source.checkpointDate);
+  if (!date) return undefined;
+
+  const day = finiteHistoryNumber(source.day ?? source.missionDay, 1, 40);
+  const readinessValue = source.readiness;
+  const readiness = readinessValue === null
+    ? null
+    : finiteHistoryNumber(readinessValue, 0, 100);
+  const readinessConfidence = finiteHistoryNumber(source.readinessConfidence, 0, 1);
+  const rawSkills = recordValue(source.skills);
+  const rawSkillRecords = recordValue(source.skillRecords);
+  const rawSkillConfidence = recordValue(source.skillConfidence);
+  const skills: Partial<Record<SkillKey, Kr40HistorySkillValue>> = {};
+  for (const skill of HISTORY_SKILLS) {
+    const confidenceValue = rawSkillConfidence[skill];
+    const metadata = {
+      ...recordValue(rawSkillRecords[skill]),
+      ...(typeof confidenceValue === "number" ? { confidence: confidenceValue } : recordValue(confidenceValue)),
+    };
+    const skillValue = historySkillValue(rawSkills[skill], metadata);
+    if (skillValue !== undefined) skills[skill] = skillValue;
+  }
+
+  const productiveCounts = historyNumberMap(source.productiveCounts, HISTORY_COUNT_KEYS, 1_000_000_000);
+  const minutes = historyNumberMap(source.minutes ?? source.minutesByStrand, Object.values(FourStrand) as StrandKey[], 1_440);
+  const rawMetrics = recordValue(source.metrics);
+  const metricKeys = [
+    "learningMinutes",
+    "koreanRatio",
+    "englishEscapes",
+    "repairAttempts",
+    "successfulRepairs",
+    "productiveItemsObserved",
+  ] as const;
+  const metrics: Partial<Record<(typeof metricKeys)[number], number>> = {};
+  for (const key of metricKeys) {
+    const max = key === "koreanRatio" ? 100 : key === "learningMinutes" ? 1_440 : 1_000_000_000;
+    const number = finiteHistoryNumber(rawMetrics[key], 0, max);
+    if (number !== undefined) metrics[key] = number;
+  }
+
+  return {
+    date,
+    ...(day === undefined ? {} : { day: Math.round(day) }),
+    ...(readinessValue === null || readiness !== undefined ? { readiness } : {}),
+    ...(typeof source.readinessKnown === "boolean" ? { readinessKnown: source.readinessKnown } : {}),
+    ...(readinessConfidence === undefined ? {} : { readinessConfidence }),
+    ...(Object.keys(skills).length ? { skills } : {}),
+    ...(Object.keys(productiveCounts).length ? { productiveCounts } : {}),
+    ...(Object.keys(minutes).length ? { minutes } : {}),
+    ...(Object.keys(metrics).length ? { metrics } : {}),
+  };
+}
+
+function historyEntries(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  const source = recordValue(value);
+  for (const key of ["checkpoints", "points", "entries", "history"] as const) {
+    if (Array.isArray(source[key])) return source[key] as unknown[];
+  }
+  return [];
+}
+
+function historyFromWorkspace(workspace: PwaLearnerWorkspace): Kr40HistoryPoint[] {
+  const root = recordValue(workspace as unknown);
+  return historyEntries(root.history)
+    .flatMap((point) => {
+      const parsed = historyPointFromUnknown(point);
+      return parsed ? [parsed] : [];
+    });
 }
 
 function validString(value: unknown): string | undefined {
@@ -284,7 +522,19 @@ function workspaceData(workspace: PwaLearnerWorkspace, ownerUid: string): Kr40Vi
     if (value) conferenceDraft[draftKey] = value;
   }
 
-  return { ownerUid, items, itemProgress, scenarios, sessions, assessments, conferenceDraft };
+  const executionPlans = executionPlansFromSnapshot(workspace.snapshot);
+  const history = historyFromWorkspace(workspace);
+  return {
+    ownerUid,
+    items,
+    itemProgress,
+    scenarios,
+    sessions,
+    assessments,
+    conferenceDraft,
+    ...(Object.keys(executionPlans).length ? { executionPlans } : {}),
+    ...(history.length ? { history } : {}),
+  };
 }
 
 function completedBossBattleTypes(workspace: PwaLearnerWorkspace): string[] {
@@ -351,6 +601,7 @@ function LiveShell({ initialView }: { initialView?: Parameters<typeof Kr40Shell>
   const [refreshToken, setRefreshToken] = useState(0);
   const bootstrapUid = useRef<string | null>(null);
   const pending = useRef(new Set<string>());
+  const actionIdempotencyKeys = useRef(new Map<string, string>());
   const [, redrawPending] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
   const [lastAction, setLastAction] = useState<string | null>(null);
@@ -395,14 +646,19 @@ function LiveShell({ initialView }: { initialView?: Parameters<typeof Kr40Shell>
     return () => { cancelled = true; };
   }, [authLoading, authStatus, baseline, bootstrap, configured, refreshToken, uid]);
 
-  const runAction = useCallback(async (key: string, operation: () => Promise<unknown>) => {
+  const runAction = useCallback(async (key: string, operation: (idempotencyKey: string) => Promise<unknown>) => {
     if (pending.current.has(key)) return;
+    const idempotencyKey = actionIdempotencyKeys.current.get(key)
+      ?? createPwaIdempotencyKey("pwa-action");
+    actionIdempotencyKeys.current.set(key, idempotencyKey);
     pending.current.add(key);
     redrawPending((value) => value + 1);
     setActionError(null);
     setLastAction(null);
     try {
-      await operation();
+      await operation(idempotencyKey);
+      // Keep key across failed attempts; successful action can start fresh.
+      actionIdempotencyKeys.current.delete(key);
       setLastAction(key);
       setRefreshToken((value) => value + 1);
     } catch (error) {
@@ -416,7 +672,8 @@ function LiveShell({ initialView }: { initialView?: Parameters<typeof Kr40Shell>
 
   const onLogMinutes = useCallback((intent: LogMinutesIntent) => runAction(
     `log-${intent.strand}-${intent.minutes}`,
-    () => recordLearningSession({
+    (idempotencyKey) => recordLearningSession({
+      idempotencyKey,
       type: intent.strand,
       strand: intent.strand,
       durationSec: Math.max(1, Math.round(intent.minutes * 60)),
@@ -425,10 +682,9 @@ function LiveShell({ initialView }: { initialView?: Parameters<typeof Kr40Shell>
   ), [runAction]);
 
   const onRecordSession = useCallback((intent: SessionIntent) => runAction(
-    intent.type === "conversation" && intent.scenarioId
-      ? `assess-${intent.scenarioId}`
-      : `session-${intent.type}-${intent.scenarioId ?? intent.strand ?? "general"}`,
-    () => recordLearningSession({
+    `session-${intent.type}-${intent.scenarioId ?? intent.strand ?? "general"}`,
+    (idempotencyKey) => recordLearningSession({
+      idempotencyKey,
       type: intent.type,
       strand: intent.strand ?? FourStrand.OUTPUT,
       durationSec: Math.max(1, Math.round(intent.durationSec)),
@@ -445,7 +701,8 @@ function LiveShell({ initialView }: { initialView?: Parameters<typeof Kr40Shell>
 
   const onRecordReview = useCallback((intent: ReviewIntent) => runAction(
     `review-${intent.itemId}-${intent.type}`,
-    () => recordReviewResults({
+    (idempotencyKey) => recordReviewResults({
+      idempotencyKey,
       items: [{
         itemId: intent.itemId,
         skill: intent.skill,
@@ -458,18 +715,19 @@ function LiveShell({ initialView }: { initialView?: Parameters<typeof Kr40Shell>
   ), [runAction]);
 
   const onRealAssessment = useCallback((intent: AssessmentIntent) => runAction(
-    `assess-${intent.scenarioId}`,
-    () => recordConversationAssessment(assessmentPayload(intent)),
+    `assessment-${intent.scenarioId}`,
+    (idempotencyKey) => recordConversationAssessment({ ...assessmentPayload(intent), idempotencyKey }),
   ), [runAction]);
 
   const onRealBossBattle = useCallback((intent: AssessmentIntent) => runAction(
     `boss-${intent.assessmentType ?? "checkpoint"}-${intent.scenarioId}`,
-    () => recordBossBattle(assessmentPayload(intent)),
+    (idempotencyKey) => recordBossBattle({ ...assessmentPayload(intent), idempotencyKey }),
   ), [runAction]);
 
   const onRecordEvidence = useCallback((intent: EvidenceIntent) => runAction(
     actionKeyForEvidence(intent),
-    () => recordEvidence({
+    (idempotencyKey) => recordEvidence({
+      idempotencyKey,
       itemId: intent.itemId,
       skill: intent.skill ?? (intent.itemId ? "productiveVocabulary" : "speaking") as SkillKey,
       type: intent.type,
@@ -482,7 +740,7 @@ function LiveShell({ initialView }: { initialView?: Parameters<typeof Kr40Shell>
 
   const onSaveConferenceDraft = useCallback((draft: ConferenceDraft) => runAction(
     "conference-draft",
-    async () => {
+    async (idempotencyKey) => {
       const me = Object.fromEntries(
         Object.entries({
           name: draft.name,
@@ -503,6 +761,7 @@ function LiveShell({ initialView }: { initialView?: Parameters<typeof Kr40Shell>
         throw new Error("Enter at least one verified detail before saving.");
       }
       await saveConferenceContext({
+        idempotencyKey,
         ...(Object.keys(me).length ? { me } : {}),
         ...(Object.keys(research).length ? { research } : {}),
       });

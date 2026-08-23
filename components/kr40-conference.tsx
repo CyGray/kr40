@@ -15,28 +15,28 @@ import { EvidenceType } from "@/src/domain/types";
 
 type GuideSection = "me" | "research" | "professor" | "repair";
 
-const SECTIONS: Array<{ key: GuideSection; label: string; detail: string; icon: "users" | "compass" | "flag" | "pulse" }> = [
-  { key: "me", label: "Me", detail: "Editable introduction anchors", icon: "users" },
-  { key: "research", label: "Research", detail: "Verified briefing skeleton", icon: "compass" },
-  { key: "professor", label: "Professor", detail: "Polite interaction moves", icon: "flag" },
-  { key: "repair", label: "Repair", detail: "Keep the conversation alive", icon: "pulse" },
+const SECTIONS: Array<{ key: GuideSection; label: string; detail: string; count: number; icon: "users" | "compass" | "flag" | "pulse" }> = [
+  { key: "me", label: "Me", detail: "Editable introduction anchors", count: 4, icon: "users" },
+  { key: "research", label: "Research", detail: "Verified briefing skeleton", count: 4, icon: "compass" },
+  { key: "professor", label: "Professor", detail: "Polite interaction moves", count: 4, icon: "flag" },
+  { key: "repair", label: "Repair", detail: "Keep the conversation alive", count: 8, icon: "pulse" },
 ];
 
 const REPAIR_PHRASES = [
   { korean: "다시 말씀해 주세요.", english: "Please say that again." },
-  { korean: "조금 천천히 말씀해 주세요.", english: "Please speak a little more slowly." },
+  { korean: "조금만 천천히 말씀해 주세요.", english: "Please speak a little more slowly." },
   { korean: "그 부분을 잘 못 들었어요.", english: "I did not catch that part." },
-  { korean: "___은 무슨 뜻이에요?", english: "What does ___ mean?" },
   { korean: "다르게 설명해 주실 수 있어요?", english: "Could you explain it another way?" },
-  { korean: "제가 이해한 게 맞는지 모르겠어요.", english: "I am not sure I understood correctly." },
-  { korean: "한국어로 어떻게 말하는지 모르겠어요.", english: "I know the idea, but not how to say it in Korean." },
-  { korean: "이해한 내용을 다시 말해 볼게요.", english: "Let me say back what I understood." },
+  { korean: "무슨 뜻인가요?", english: "What does it mean? (polite question)" },
+  { korean: "잘 모르겠습니다.", english: "I'm not sure. (formal/polite)" },
+  { korean: "제가 이해한 내용이 맞나요?", english: "Did I understand correctly?" },
+  { korean: "이해한 내용을 다시 말씀드려 볼게요.", english: "Let me restate what I understood." },
 ];
 
 const PROFESSOR_MOVES = [
-  { label: "Open", korean: "안녕하세요. 저는 ___이라고 합니다.", detail: "Introduce yourself politely; fill your own details." },
   { label: "Show interest", korean: "연구에 관심이 많습니다.", detail: "Use a truthful, simple reason to show interest." },
-  { label: "Ask back", korean: "교수님은 어떤 연구를 하세요?", detail: "Invite the other person to speak." },
+  { label: "Ask about importance", korean: "그 연구에서 가장 중요한 점은 무엇인가요?", detail: "Invite one concrete point about their research." },
+  { label: "Acknowledge introduction", korean: "소개해 주셔서 감사합니다.", detail: "Thank someone who made the introduction." },
   { label: "Exit well", korean: "오늘 말씀 정말 감사합니다.", detail: "Thank them and leave a path to continue." },
 ];
 
@@ -121,18 +121,18 @@ export function Kr40Conference({
       <section className="field-guide" aria-labelledby="field-guide-heading">
         <aside className="field-guide-index" aria-label="Conference field guide sections">
           <div className="category-rail-head"><span className="section-label">Field guide</span><span className="ledger-caption">Offline-safe</span></div>
-          <div className="field-guide-tabs">
+          <div className="field-guide-tabs" role="tablist" aria-label="Conference quick scan sections">
             {SECTIONS.map((item) => (
-              <button className={`field-guide-tab${section === item.key ? " field-guide-tab-active" : ""}`} type="button" key={item.key} aria-pressed={section === item.key} onClick={() => setSection(item.key)}>
+              <button className={`field-guide-tab${section === item.key ? " field-guide-tab-active" : ""}`} type="button" role="tab" id={`conference-tab-${item.key}`} aria-selected={section === item.key} aria-controls="conference-guide-panel" key={item.key} onClick={() => setSection(item.key)}>
                 <Icon name={item.icon} size={17} />
-                <span><b>{item.label}</b><small>{item.detail}</small></span>
+                <span><b>{item.label}</b><small>{item.detail} · {item.count} cards</small></span>
               </button>
             ))}
           </div>
           <div className="field-guide-index-note"><Icon name="clipboard" size={16} /><p>Only verified facts belong in Research. Use blanks until your actual brief supplies methods or results.</p></div>
         </aside>
 
-        <div className="field-guide-content">
+        <div className="field-guide-content" id="conference-guide-panel" role="tabpanel" aria-labelledby={`conference-tab-${section}`}>
           <div className="section-heading-row">
             <div><p className="section-label">{SECTIONS.find((item) => item.key === section)?.label} briefing</p><h2 id="field-guide-heading">{section === "me" ? "Your opening coordinates." : section === "research" ? "Explain only what you can defend." : section === "professor" ? "Respectful turns, simple language." : "Repair is part of fluency."}</h2></div>
             <span className="briefing-tag">Editable</span>
@@ -160,7 +160,7 @@ export function Kr40Conference({
                 <label><span>Method words</span><textarea value={draft.projectMethod ?? ""} onChange={(event) => updateDraft("projectMethod", event.target.value)} placeholder="Only terms from your actual research brief" rows={3} /></label>
                 <label><span>Verified result</span><textarea value={draft.projectResult ?? ""} onChange={(event) => updateDraft("projectResult", event.target.value)} placeholder="Leave blank until checked" rows={3} /></label>
               </div>
-              <div className="research-frame" lang="ko"><strong>연구에 대해서 간단히 말씀드리면…</strong><span>Use Korean as framing; keep technical nouns in English when that is clearer.</span></div>
+              <div className="research-frame"><strong lang="ko">연구에 대해서 간단히 말씀드리면…</strong><span>Use Korean as framing; keep technical nouns in English when that is clearer.</span></div>
             </div>
           ) : null}
 

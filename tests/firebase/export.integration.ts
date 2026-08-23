@@ -47,6 +47,16 @@ test("learner export strips replay metadata recursively but keeps learning conte
   await db.doc(`${root}/state/summary`).set({
     skills: { speaking: 20 },
     replayMetadata: { status: "duplicate", idempotencyKey: "private-summary-key" },
+    accessToken: "private-access-token",
+    adminMetadata: { projectId: "private-project" },
+  });
+  await db.doc(`${root}/checkpoints/2026-09-29`).set({
+    date: "2026-09-29",
+    missionDay: 39,
+    readiness: 42,
+    skills: { speaking: 45 },
+    semanticFingerprint: "private-fingerprint",
+    refreshToken: "private-refresh-token",
   });
 
   const exported = await exportLearnerData(uid, db, { exportedAt: "2026-09-30T00:00:00.000Z" });
@@ -64,5 +74,13 @@ test("learner export strips replay metadata recursively but keeps learning conte
   assert.equal(Object.hasOwn(evidence.data, "operationEnvelope"), false);
   assert.equal(Object.hasOwn(session.data, "replayMetadata"), false);
   assert.equal(Object.hasOwn(exported.summary ?? {}, "replayMetadata"), false);
+  assert.equal(Object.hasOwn(exported.summary ?? {}, "accessToken"), false);
+  assert.equal(Object.hasOwn(exported.summary ?? {}, "adminMetadata"), false);
   assert.equal(exported.summary?.skills && (exported.summary.skills as Record<string, unknown>).speaking, 20);
+  const checkpoint = exported.checkpoints.find((document) => document.id === "2026-09-29");
+  assert.ok(checkpoint);
+  assert.equal(checkpoint.data.readiness, 42);
+  assert.equal(Object.hasOwn(checkpoint.data, "semanticFingerprint"), false);
+  assert.equal(Object.hasOwn(checkpoint.data, "refreshToken"), false);
+  assert.doesNotThrow(() => JSON.stringify(exported));
 });

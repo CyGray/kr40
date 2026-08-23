@@ -3,6 +3,7 @@ import {
   FULL_DAY_TARGET_MINUTES,
   STRAND_TARGET_MINUTES,
 } from "./constants";
+import { MOMENTUM_WEIGHTS } from "./tuning";
 import { addMissionDays, toMissionDate } from "./mission";
 import { roundScore } from "./numbers";
 import type {
@@ -18,12 +19,6 @@ export interface MomentumInput {
   dailyLogs?: readonly DailyLog[];
   asOf: string | Date | number;
 }
-
-const WEIGHTS = {
-  consistency: 0.45,
-  volume: 0.35,
-  balance: 0.2,
-} as const;
 
 function emptyMinutes(): StrandMinutes {
   return { input: 0, study: 0, output: 0, fluency: 0 };
@@ -105,9 +100,9 @@ export function deriveSevenDayMomentum(input: MomentumInput): MomentumSummary {
     ? 0
     : (Math.min(...weeklyRatios) / maxRatio) * 100;
   const score = roundScore(
-    consistency * WEIGHTS.consistency +
-      volume * WEIGHTS.volume +
-      balance * WEIGHTS.balance,
+    consistency * MOMENTUM_WEIGHTS.consistency +
+      volume * MOMENTUM_WEIGHTS.volume +
+      balance * MOMENTUM_WEIGHTS.balance,
   );
 
   return {
@@ -120,7 +115,7 @@ export function deriveSevenDayMomentum(input: MomentumInput): MomentumSummary {
       consistency: roundScore(consistency),
       volume: roundScore(volume),
       balance: roundScore(balance),
-      weights: WEIGHTS,
+      weights: MOMENTUM_WEIGHTS,
     },
     label: labelFor(score, activeDates.size),
   };

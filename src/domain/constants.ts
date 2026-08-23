@@ -1,4 +1,5 @@
 import type { SkillKey, StrandKey } from "./types";
+import { READINESS_TUNING_WEIGHTS } from "./tuning";
 
 export const MISSION_ID = "kr40-iw-fcv-2026";
 export const MISSION_TIMEZONE = "Asia/Manila";
@@ -38,13 +39,7 @@ export const MINIMUM_DAY_TARGET_MINUTES = 40;
 
 /** Internal mission-readiness weights. Sum is exactly 1. */
 export const READINESS_WEIGHTS: Readonly<Record<SkillKey, number>> = {
-  speaking: 0.25,
-  listening: 0.2,
-  conference: 0.2,
-  productiveVocabulary: 0.15,
-  automaticity: 0.1,
-  grammarChunks: 0.05,
-  pronunciation: 0.05,
+  ...READINESS_TUNING_WEIGHTS,
 };
 export const CONFERENCE_READINESS_WEIGHTS = READINESS_WEIGHTS;
 export const SKILL_READINESS_WEIGHTS = READINESS_WEIGHTS;

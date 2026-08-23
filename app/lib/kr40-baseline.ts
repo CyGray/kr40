@@ -18,6 +18,8 @@ export type StrandKey = DomainStrandKey;
 
 export type ViewKey = "home" | "today" | "learn" | "speak" | "progress" | "conference";
 
+export type ExecutionMode = "full" | "minimum";
+
 export interface StrandProgress {
   key: StrandKey;
   label: string;
@@ -59,9 +61,18 @@ export interface BossBattle {
 }
 
 export interface PlanActivityView {
+  id?: string;
+  strand?: StrandKey;
   title: string;
   reason?: string;
   explanation?: string;
+  targetMinutes?: number;
+  minimumMinutes?: number;
+  priority?: number;
+  status?: string;
+  signals?: string[];
+  itemIds?: string[];
+  scenarioIds?: string[];
 }
 
 export interface Kr40Snapshot {

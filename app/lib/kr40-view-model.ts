@@ -15,6 +15,7 @@ import type {
 import {
   canonicalBossBattleForDay,
   CANONICAL_MILESTONES,
+  type ExecutionMode,
   type PlanActivityView,
   type BossBattle,
   type Kr40Snapshot,
@@ -101,6 +102,46 @@ export type Kr40AssessmentView = Assessment & {
   bossBattle?: boolean;
 };
 
+export interface Kr40ExecutionPlanView {
+  mode: ExecutionMode;
+  totalTargetMinutes: number;
+  minimumDay?: boolean;
+  focus?: string[];
+  activities: Partial<Record<StrandKey, PlanActivityView>>;
+}
+
+export type Kr40HistorySkillValue = number | null | Kr40HistorySkillPoint;
+
+export interface Kr40HistorySkillPoint {
+  score?: number | null;
+  known?: boolean;
+  confidence?: number;
+}
+
+export type Kr40ProductiveCountKey = "recognized" | "recallable" | "productive" | "automatic";
+
+export interface Kr40HistoryMetrics {
+  learningMinutes?: number;
+  koreanRatio?: number;
+  englishEscapes?: number;
+  repairAttempts?: number;
+  successfulRepairs?: number;
+  productiveItemsObserved?: number;
+}
+
+/** One persisted checkpoint. Missing points stay missing; views never fill them in. */
+export interface Kr40HistoryPoint {
+  date: string;
+  day?: number;
+  readiness?: number | null;
+  readinessKnown?: boolean;
+  readinessConfidence?: number;
+  skills?: Partial<Record<SkillKey, Kr40HistorySkillValue>>;
+  productiveCounts?: Partial<Record<Kr40ProductiveCountKey, number>>;
+  minutes?: Partial<Record<StrandKey, number>>;
+  metrics?: Kr40HistoryMetrics;
+}
+
 /** Stable controller boundary for the PWA/projection integration. */
 export interface Kr40Controller {
   onLogMinutes?: (intent: LogMinutesIntent) => void | Promise<void>;
@@ -126,6 +167,8 @@ export interface Kr40ViewData {
   sessions?: LearningSession[];
   assessments?: Kr40AssessmentView[];
   conferenceDraft?: ConferenceDraft;
+  executionPlans?: Partial<Record<ExecutionMode, Kr40ExecutionPlanView>>;
+  history?: Kr40HistoryPoint[];
 }
 
 export interface Kr40ViewProps {

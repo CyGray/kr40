@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 
 import type { ViewKey } from "@/app/lib/kr40-baseline";
 import { Icon, type IconName } from "@/components/kr40-icons";
@@ -8,7 +9,7 @@ interface PlaceholderCopy {
   title: string;
   description: string;
   icon: IconName;
-  modules: Array<{ title: string; detail: string; icon: IconName }>;
+  modules: Array<{ title: string; detail: ReactNode; icon: IconName }>;
 }
 
 const COPY: Record<Exclude<ViewKey, "home">, PlaceholderCopy> = {
@@ -29,7 +30,7 @@ const COPY: Record<Exclude<ViewKey, "home">, PlaceholderCopy> = {
     description: "Canonical responsibility: inspect Words, Chunks, and Grammar across unseen, recognizable, recallable, productive, automatic, and due states.",
     icon: "book",
     modules: [
-      { title: "Chunks first", detail: "Reusable Korean such as ~에 관심이 있어요 stays tied to a situation.", icon: "book" },
+      { title: "Chunks first", detail: <>Reusable Korean such as <span lang="ko">~에 관심이 있어요</span> stays tied to a situation.</>, icon: "book" },
       { title: "Productive gap", detail: "Receptive knowledge and what Kyle can actually say remain separate.", icon: "target" },
       { title: "Review queue", detail: "Failures return soon; success earns more space without leaving the mission.", icon: "pulse" },
     ],

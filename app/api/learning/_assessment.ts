@@ -9,6 +9,7 @@ import {
 } from "@/src/api/pwa-schemas";
 import { verifyFirebaseIdToken } from "@/src/server/firebase-auth";
 import { pwaAuthOrServerError, pwaJson, readPwaJson } from "@/src/server/pwa-http";
+import { serverReceiptTimestamp } from "./_write";
 
 export async function handlePwaAssessment(
   request: Request,
@@ -23,6 +24,7 @@ export async function handlePwaAssessment(
     const input: AssessmentObservationInput = {
       ...parsed.data,
       source: "pwa",
+      timestamp: serverReceiptTimestamp(bossBattle ? "boss-battle" : "conversation-assessment", parsed.data.idempotencyKey),
     };
     const result = bossBattle
       ? await recordBossBattle(uid, input)

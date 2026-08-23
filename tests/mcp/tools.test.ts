@@ -5,6 +5,7 @@ import {
   runRecordBossBattle,
   runRecordConversationAssessment,
   runRecordEvidence,
+  runRecordEvidenceBatch,
   runRecordLearningSession,
   runGetDueItems,
   runRecordReviewResults,
@@ -35,6 +36,59 @@ test("MCP tool adapter injects server source and timestamp for review batches", 
     assert.equal(response.isError, undefined);
     assert.equal((captured as { source?: string }).source, "chatgpt_mcp");
     assert.equal(typeof (captured as { timestamp?: string }).timestamp, "string");
+  } finally {
+    if (previousUid === undefined) delete process.env.KR40_USER_UID;
+    else process.env.KR40_USER_UID = previousUid;
+  }
+});
+
+test("MCP batch adapter owns source and timestamp", async () => {
+  const previousUid = process.env.KR40_USER_UID;
+  process.env.KR40_USER_UID = "mcp-batch-tools-user";
+  let captured: Record<string, unknown> | undefined;
+  const dependencies = {
+    recordEvidenceBatch: async (_uid: string, input: Record<string, unknown>) => {
+      captured = input;
+      return { duplicate: false, idempotencyKey: String(input.idempotencyKey), evidence: [], recordedAt: input.timestamp };
+    },
+  } as unknown as McpToolDependencies;
+  try {
+    const response = await runRecordEvidenceBatch({
+      idempotencyKey: "mcp-batch-tools-001",
+      items: [{ itemId: "day1-research", skill: "speaking", type: "spontaneous_production_success" }],
+    }, dependencies);
+    assert.equal(response.isError, undefined);
+    assert.equal((captured as { source?: string }).source, "chatgpt_mcp");
+    assert.equal(typeof (captured as { timestamp?: string }).timestamp, "string");
+  } finally {
+    if (previousUid === undefined) delete process.env.KR40_USER_UID;
+    else process.env.KR40_USER_UID = previousUid;
+  }
+});
+
+test("MCP adapter keeps server receipt timestamp stable for retry key", async () => {
+  const previousUid = process.env.KR40_USER_UID;
+  process.env.KR40_USER_UID = "mcp-stable-timestamp-user";
+  const timestamps: string[] = [];
+  const dependencies = {
+    recordEvidence: async (_uid: string, input: Record<string, unknown>) => {
+      timestamps.push(String(input.timestamp));
+      return { duplicate: timestamps.length > 1 };
+    },
+  } as unknown as McpToolDependencies;
+  const args = {
+    idempotencyKey: `mcp-stable-timestamp-${Date.now()}`,
+    itemId: "day1-research",
+    skill: "speaking",
+    type: "spontaneous_production_success",
+  } as const;
+
+  try {
+    await runRecordEvidence(args, dependencies);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    await runRecordEvidence(args, dependencies);
+    assert.equal(timestamps.length, 2);
+    assert.equal(timestamps[0], timestamps[1]);
   } finally {
     if (previousUid === undefined) delete process.env.KR40_USER_UID;
     else process.env.KR40_USER_UID = previousUid;

@@ -5,6 +5,7 @@ import {
 import { pwaReviewResultsSchema } from "@/src/api/pwa-schemas";
 import { verifyFirebaseIdToken } from "@/src/server/firebase-auth";
 import { pwaAuthOrServerError, pwaJson, readPwaJson } from "@/src/server/pwa-http";
+import { serverReceiptTimestamp } from "../_write";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,6 +20,7 @@ export async function POST(request: Request): Promise<Response> {
     const input: ReviewResultsInput = {
       ...parsed.data,
       source: "pwa",
+      timestamp: serverReceiptTimestamp("reviews", parsed.data.idempotencyKey),
     };
     return pwaJson(await recordReviewResults(uid, input));
   } catch (error) {

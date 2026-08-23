@@ -110,6 +110,25 @@ test("production personal auth fails closed when KR40_USER_UID is absent", async
   });
 });
 
+test("production personal auth still fails closed when Firestore emulator env exists", async () => {
+  await withEnv({
+    ...productionEnv(),
+    FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080",
+  }, async () => {
+    await assert.rejects(
+      verifyFirebaseIdToken(request("Bearer valid-token"), {
+        verifyIdToken: async () => decodedToken("production-user", "google.com"),
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof FirebaseRequestAuthError);
+        assert.equal(error.status, 500);
+        assert.equal(error.code, "invalid_configuration");
+        return true;
+      },
+    );
+  });
+});
+
 test("production personal auth rejects non-Google provider", async () => {
   await withEnv(productionEnv("production-user"), async () => {
     await assert.rejects(
@@ -121,6 +140,25 @@ test("production personal auth rejects non-Google provider", async () => {
         assert.equal(error.status, 403);
         assert.equal(error.code, "provider_not_allowed");
         assert.equal(error.message, "Google sign-in required");
+        return true;
+      },
+    );
+  });
+});
+
+test("production personal auth rejects missing provider even when emulator env exists", async () => {
+  await withEnv({
+    ...productionEnv("production-user"),
+    FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
+  }, async () => {
+    await assert.rejects(
+      verifyFirebaseIdToken(request("Bearer valid-token"), {
+        verifyIdToken: async () => decodedToken("production-user"),
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof FirebaseRequestAuthError);
+        assert.equal(error.status, 403);
+        assert.equal(error.code, "provider_not_allowed");
         return true;
       },
     );

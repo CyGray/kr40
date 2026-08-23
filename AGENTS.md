@@ -1,6 +1,13 @@
-# KR40 Repository Instructions — v0.5
+# KR40 Repository Instructions — v1 working tree
 
 Read [`KR40_STUDY_PLAN.md`](./KR40_STUDY_PLAN.md) and [`KR40_APP_CONTEXT.md`](./KR40_APP_CONTEXT.md) in full before changing learning behavior, scoring, planning, MCP semantics, or product scope. They are canonical. `README.md` documents current setup and implementation status; do not duplicate canonical curriculum text here.
+
+<!-- CODEGRAPH_START -->
+## CodeGraph
+
+Use the configured CodeGraph MCP server for structural questions: symbol definitions, callers/callees, impact, signatures, focused context, and file lists. Use `rg`/file reads for literal text. Do not repeat CodeGraph exploration with grep when the graph already answers the structural question. If `.codegraph/` is absent, ask before initializing it.
+
+<!-- CODEGRAPH_END -->
 
 ## Non-negotiable architecture
 
@@ -16,9 +23,19 @@ Read [`KR40_STUDY_PLAN.md`](./KR40_STUDY_PLAN.md) and [`KR40_APP_CONTEXT.md`](./
 - Home is mobile-first mission cockpit. Navigation stays Home, Today, Learn, Speak, Progress, Conference.
 - Optimize for useful Korean at IW-FCV, not generic language-app engagement.
 
-## v0.5 implementation surface
+## v1 working-tree invariants
 
-Six authenticated PWA flow groups exist: bootstrap; workspace/snapshot; session/evidence/review writes; conversation assessment/boss battle; conference context; export. MCP exposes 14 narrow tools. Google Firebase Auth supplies browser ID tokens; server verifies tokens and derives UID. Firebase Admin uses service-account env values, ADC, or managed Google credentials. See `README.md` for setup, emulator commands, env names, and cache rules.
+- History is a derived read model. Durable evidence and sessions remain canonical and append-first.
+- `users/{uid}/checkpoints/{YYYY-MM-DD}` stores one daily checkpoint with readiness, seven skill records, productive counts, due IDs, momentum, Four-Strands minutes, metrics, diagnostics, revision, finalization, and a semantic fingerprint.
+- Rebuilding summary/progress/daily logs/current plan is deterministic and safe to replay. Unchanged input does not increment counters or checkpoint revision.
+- Current-day checkpoints may revise on semantic change; past or finalized checkpoints are immutable. Rebuild must not silently rewrite historical checkpoints.
+- Export stays allow-listed (`kr40.learner-data`, version 1), strips credentials and retry/idempotency metadata, and never accepts caller-selected UID/path.
+- MCP exposes narrow domain tools only. Reads are derived; writes carry server-owned source/timestamp, bounded idempotency, verified server UID, and evidence-first semantics. No direct mastery/readiness/skill-score setter.
+- v1.0.0 metadata is recorded locally. Git tag, push, publish, or deployment remain separate actions and require explicit owner approval.
+
+## v1 implementation surface
+
+Six authenticated PWA flow groups exist: bootstrap; workspace/snapshot; session/evidence/review writes; conversation assessment/boss battle; conference context; export. MCP exposes 15 narrow tools, including atomic evidence batching. Google Firebase Auth supplies browser ID tokens; server verifies tokens and derives UID. Firebase Admin uses service-account env values, ADC, or managed Google credentials. See `README.md` for setup, emulator commands, env names, history/export schema, and cache rules.
 
 ## Safety and scope
 

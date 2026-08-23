@@ -75,7 +75,7 @@ export function Kr40Home({
   const readinessText = snapshot.readinessKnown ? `${snapshot.readiness}%` : "—";
 
   return (
-    <div className="home-page">
+    <div className="home-page" aria-busy={status === "loading"}>
       <Kr40StatusBanner status={status} controller={controller} />
       <header className="mission-header" aria-labelledby="home-heading">
         <div>

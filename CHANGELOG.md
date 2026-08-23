@@ -1,6 +1,24 @@
 # Changelog
 
-KR40 follows Semantic Versioning while it remains pre-1.0. Canonical learning behavior stays defined by `KR40_STUDY_PLAN.md` and `KR40_APP_CONTEXT.md`.
+KR40 follows Semantic Versioning. Canonical learning behavior stays defined by `KR40_STUDY_PLAN.md` and `KR40_APP_CONTEXT.md`.
+
+## [1.0.0] - 2026-08-23
+
+### Content and documentation
+
+- Audited Day 1 Korean content for natural spacing, polite professor-facing register, repair phrasing, and translation accuracy while preserving existing IDs and 40-day phase contracts.
+- Added canonical academic terms and fact-safe conference prompts without adding unverified LS-Face results, datasets, accuracy, or learner-contribution claims.
+- Rebuilt the offline conference reference and production runbook with Firebase/Vercel setup, UID and secret handling, emulator commands, cache rules, checkpoint/history/export schemas, and all current MCP tool descriptions.
+
+### Release status
+
+- v1.0.0 metadata is recorded here. Git tag, push, and production deployment remain separate owner-controlled actions.
+
+### Validation
+
+- 97 unit/domain/server tests and 22 Firestore emulator/rules integration tests pass.
+- Lint, strict typecheck, and production build pass.
+- Browser runtime is unavailable in this environment; visual browser QA is not claimed.
 
 ## [0.5.0] - 2026-08-23
 

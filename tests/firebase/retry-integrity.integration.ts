@@ -76,7 +76,6 @@ test("Firestore retry envelopes bind payloads, resume pending review, and heal p
   };
   const reviewHash = requestHash({
     operation: "record_review_results",
-    timestamp: new Date(reviewTimestamp).toISOString(),
     source: "pwa",
     items: reviewInput.items,
   });
