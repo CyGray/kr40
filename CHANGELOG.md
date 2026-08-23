@@ -2,6 +2,23 @@
 
 KR40 follows Semantic Versioning. Canonical learning behavior stays defined by `KR40_STUDY_PLAN.md` and `KR40_APP_CONTEXT.md`.
 
+## [1.0.5] - 2026-08-24
+
+### UI/UX & cockpit elevation
+
+- **Dedicated login screen**: Added themed Hanji/seal stamp login view with Google Authentication, value pillars, and baseline reference mode exploration.
+- **Natural date header**: Replaced mission day clutter with a clean typographic date display (`Aug 23`), context badge (`IW-FCV 2026`), and countdown tag (`D−38`).
+- **Timeline & phase dates**: Upgraded timeline track with actual calendar date ranges (`Aug 22–31`, `Sep 1–10`, `Sep 11–20`, etc.) and a filled map-pin indicator on the active phase.
+- **Your Progress section**: Introduced motivating, capability-driven summaries explaining what the learner has mastered and can apply.
+- **Four Strands 2x2 liquid grid**: Transformed strands balance into an unboxed 2x2 grid of centered 1x1 cards with dual liquid animation (10m base fill + 10–40m gold overflow fill) and hold/hover description overlays.
+- **Quiet status indicator**: Replaced full-width syncing banners with a quiet radar-pulsing dot indicator.
+- **Iconography**: Expanded bespoke SVG icon set with `map-pin`, `headphones`, `sparkles`, `award`, `zap`, `shield`, and `bar-chart`.
+
+### Validation
+
+- 145 unit/domain/server tests pass cleanly.
+- Strict TypeScript typecheck, ESLint, and Next.js 16 production build pass.
+
 ## [1.0.0] - 2026-08-23
 
 ### Content and documentation

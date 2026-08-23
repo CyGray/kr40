@@ -26,8 +26,8 @@ import {
   type Kr40ViewData,
 } from "@/app/lib/kr40-view-model";
 import { useKr40Auth } from "@/components/kr40-auth-provider";
+import { Kr40LoginScreen } from "@/components/kr40-login-screen";
 import { Kr40Shell } from "@/components/kr40-shell";
-import { Kr40SignIn } from "@/components/kr40-sign-in";
 import {
   createPwaIdempotencyKey,
   fetchLearnerWorkspace,
@@ -782,6 +782,7 @@ function LiveShell({ initialView }: { initialView?: Parameters<typeof Kr40Shell>
     lastAction,
   }), [actionError, lastAction, onLogMinutes, onRecordEvidence, onRealAssessment, onRealBossBattle, onRecordReview, onRecordSession, onSaveConferenceDraft]);
 
+  const [previewBaseline, setPreviewBaseline] = useState(false);
   const signedOut = !authLoading && (authStatus !== "authenticated" || !configured || !uid);
   const ownerMatches = state.ownerUid === uid;
   const visibleStatus: Kr40DataStatus = signedOut
@@ -792,17 +793,19 @@ function LiveShell({ initialView }: { initialView?: Parameters<typeof Kr40Shell>
   const visibleSnapshot = signedOut || !ownerMatches ? baseline : state.snapshot;
   const visibleData = signedOut || !ownerMatches ? undefined : state.data;
 
+  if (signedOut && !previewBaseline) {
+    return <Kr40LoginScreen onPreviewBaseline={() => setPreviewBaseline(true)} />;
+  }
+
   return (
     <>
-      {signedOut ? (
-        <section className="kr40-auth-prompt" aria-labelledby="kr40-auth-heading">
-          <div>
-            <p className="section-label">Personal evidence ledger</p>
-            <h1 id="kr40-auth-heading">Sign in to start your private KR40 route.</h1>
-            <p>Reference guidance stays available below. Your evidence, sessions, and derived progress load only after Firebase sign-in.</p>
-          </div>
-          <Kr40SignIn bootstrapOnSignIn={false} />
-        </section>
+      {signedOut && previewBaseline ? (
+        <aside className="preview-baseline-banner" role="status">
+          <span>Viewing KR40 in read-only baseline mode.</span>
+          <button type="button" onClick={() => setPreviewBaseline(false)}>
+            Return to Sign In
+          </button>
+        </aside>
       ) : null}
       <Kr40Shell key={`${uid ?? "signed-out"}:${authStatus}:${authLoading ? "loading" : "settled"}:${configured ? "configured" : "unconfigured"}`} initialView={initialView} snapshot={visibleSnapshot} status={visibleStatus} controller={controller} data={visibleData} />
     </>

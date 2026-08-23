@@ -1,6 +1,6 @@
 {
   "name": "kr40",
-  "version": "1.0.0",
+  "version": "1.0.5",
   "private": true,
   "engines": {
     "node": "^22.13.0 || >=24.0.0"
