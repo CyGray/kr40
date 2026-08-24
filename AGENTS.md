@@ -32,7 +32,7 @@ Use the configured CodeGraph MCP server for structural questions: symbol definit
 - Current-day checkpoints may revise on semantic change; past or finalized checkpoints are immutable. Rebuild must not silently rewrite historical checkpoints.
 - Export stays allow-listed (`kr40.learner-data`, version 1), strips credentials and retry/idempotency metadata, and never accepts caller-selected UID/path.
 - MCP exposes narrow domain tools only. Reads are derived; writes carry server-owned source/timestamp, bounded idempotency, verified server UID, and evidence-first semantics. No direct mastery/readiness/skill-score setter. ChatGPT user-defined OAuth uses auth URL `/oauth/authorize`, token URL `/oauth/token`, no registration URL, auth-server origin/resource configured for the deployment, scopes `kr40:read kr40:write`, and exact ChatGPT callback reuse during code exchange.
-- v1.0.0 metadata is recorded locally. Git tag, push, publish, or deployment remain separate actions and require explicit owner approval.
+- Release metadata is recorded locally. Git tag, push, publish, or deployment remain separate actions and require explicit owner approval.
 
 ## v1 implementation surface
 
@@ -41,6 +41,16 @@ Six authenticated PWA flow groups exist: bootstrap; workspace/snapshot; session/
 ## Safety and scope
 
 Preserve user changes in dirty worktrees. Do not edit credentials, `.env.local`, or generated build output. Avoid unrelated refactors. Never commit service-account JSON/private keys or bearer tokens. Do not add social feeds, public leaderboards, economies, generic course CMS, or unrestricted CRUD without explicit scope.
+
+## Interface design contract
+
+- A framed card must earn its boundary through independent interaction, state, elevation, or portability. Do not box content merely to create hierarchy.
+- Prefer typography, whitespace, alignment, dividers, rails, bands, lists, tables, and continuous canvases before adding a rounded container.
+- Never nest decorative cards. If three or more sibling cards appear in one viewport, justify why each needs an independent boundary or flatten them.
+- Use the project font variables and preserve Korean glyph coverage. System fonts are fallbacks, not the visual identity.
+- Product assets must come from Korean learning, conversation, research, or conference context. Avoid generic icon tiles and decorative dashboard filler.
+- Keep one clear focal point per view. Color communicates identity, action, or state; it is not filler.
+- New interface work must follow [`.interface-design/system.md`](./.interface-design/system.md) and be checked at phone and desktop widths.
 
 ## Before handoff
 

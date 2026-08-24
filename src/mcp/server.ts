@@ -263,7 +263,7 @@ export function registerMcpTools(server: McpServer): void {
 
 export function createKr40McpServer(): McpServer {
   const server = new McpServer(
-    { name: "kr40", version: "1.0.0" },
+    { name: "kr40", version: "1.0.7" },
     { capabilities: { tools: {} } },
   );
   registerMcpTools(server);

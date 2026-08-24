@@ -1,8 +1,8 @@
-# KR40 v1.0.0 production runbook
+# KR40 v1.0.7 production runbook
 
 KR40 is Kyle's mobile-first Korean-learning PWA for the 40-day mission ending at IW-FCV 2026. It is tuned for useful conversations with Korean professors and researchers: introductions, university and research talk, repair language, networking, and a fact-safe LS-Face explanation.
 
-This document covers setup, operation, data contracts, and v1.0.0 status. Learning behavior remains canonical in:
+This document covers setup, operation, data contracts, and v1.0.7 status. Learning behavior remains canonical in:
 
 - [`KR40_STUDY_PLAN.md`](./KR40_STUDY_PLAN.md) — mission, Four Strands, phases, scenarios, and milestones
 - [`KR40_APP_CONTEXT.md`](./KR40_APP_CONTEXT.md) — product model, evidence rules, security boundaries, and MCP intent
@@ -10,9 +10,9 @@ This document covers setup, operation, data contracts, and v1.0.0 status. Learni
 
 ## Current status
 
-The working tree contains the v1.0.0 implementation: adaptive planning, deterministic history/checkpoints, rebuildable derived state, retry-integrity checks, learner export, the authenticated PWA flow, offline conference reference, and the narrow MCP surface.
+The working tree contains the v1.0.7 implementation: adaptive planning, calibrated proficiency/readiness, deterministic history/checkpoints, rebuildable read models, retry-integrity checks, learner export, the authenticated PWA flow, offline conference reference, and the narrow MCP surface.
 
-Version metadata is set to **v1.0.0** (2026-08-23). Automated validation passes: 97 unit/domain/server tests, 22 Firebase/rules integration tests, lint, strict typecheck, and production build. Browser runtime is unavailable in this environment, so visual browser QA is not claimed. Production Firebase/Vercel smoke checks remain deployment checks; this worktree update creates no tag, push, or production release.
+Version metadata is set to **v1.0.7** (2026-08-24). Automated validation passes: 147 unit/domain/server tests, lint, strict typecheck, and production build. The historical Firebase/rules integration suite is unchanged; rerun it under Node 22.13+ and Java 21+ for deployment validation. The in-app Browser runtime was unavailable, so production Playwright fallback verified Home at 1440×1000 and 390×844 with no console/page errors, failed responses, framework overlays, or horizontal overflow. Production Firebase/Vercel smoke checks remain deployment checks; a Git release does not deploy production.
 
 Known limits are listed at the end of this file.
 
@@ -416,5 +416,5 @@ The learner identity remains editable (`Me`, the Philippines, personal universit
 - The seed is a Day 1 inventory plus reusable phase/templates, not a complete 40-day lesson authoring system.
 - Offline support covers static shell/reference only. Authenticated writes do not queue offline.
 - Real production confidence still requires Firebase rules/index deployment, Vercel variable verification, Google sign-in with the intended UID, `/mcp` smoke test, endpoint cache-header inspection, emulator/integration validation, and a human review of conference content.
-- Browser runtime is unavailable in this environment; visual browser QA is not claimed. Complete deployment smoke checks and human content review before production use.
-- Version metadata is v1.0.0 (2026-08-23), but this bounded change creates no Git tag, push, or production deployment.
+- The in-app Browser runtime is unavailable in this environment. Production Playwright fallback covers Home at desktop and phone widths; complete signed-in deployment smoke checks and human content review before production use.
+- Version metadata is v1.0.7 (2026-08-24). Git release and production deployment remain separate actions.

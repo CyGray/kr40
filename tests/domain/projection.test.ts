@@ -226,6 +226,38 @@ test("readiness keeps full mission denominator and marks one event uncertain", (
   assert.equal(summary.skillRecords.listening.score, null);
 });
 
+test("narrow item practice cannot present as broad skill proficiency", () => {
+  const practicedChunk = item("conference-chunk", "chunk", ["conference"], 1);
+  const summary = deriveLearnerSummary({
+    sessions: [],
+    items: [practicedChunk],
+    evidence: [evidence("production-1", EvidenceType.SPONTANEOUS_PRODUCTION_SUCCESS, {
+      itemId: practicedChunk.id,
+      confidence: 1,
+    })],
+    asOf: "2026-08-22T03:00:00Z",
+  });
+
+  for (const skill of ["speaking", "productiveVocabulary", "grammarChunks", "conference"] as const) {
+    assert.ok((summary.skillRecords[skill].score ?? 100) > 0);
+    assert.ok((summary.skillRecords[skill].score ?? 100) < 10);
+  }
+  assert.ok(summary.readiness > 0);
+  assert.ok(summary.readiness < 5);
+});
+
+test("formal assessment evidence carries more proficiency reach than a practice event", () => {
+  const practiceEvent = evidence("practice", EvidenceType.SPONTANEOUS_PRODUCTION_SUCCESS, {
+    skill: "speaking",
+    confidence: 1,
+  });
+  const assessmentEvent = { ...practiceEvent, id: "assessment", source: EvidenceSource.ASSESSMENT };
+  const practice = deriveLearnerSummary({ sessions: [], evidence: [practiceEvent], asOf: practiceEvent.createdAt });
+  const assessment = deriveLearnerSummary({ sessions: [], evidence: [assessmentEvent], asOf: assessmentEvent.createdAt });
+
+  assert.ok((assessment.skillRecords.speaking.score ?? 0) > (practice.skillRecords.speaking.score ?? 0));
+});
+
 test("due review yields to neglected output and receptive/productive gap", () => {
   const due = item("due-1", "lexeme");
   const dueProgress: ItemProgress = {

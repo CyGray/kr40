@@ -28,7 +28,7 @@ export function Kr40LoginScreen({ onPreviewBaseline }: Kr40LoginScreenProps) {
       <main className="login-card" aria-labelledby="login-heading">
         {/* Brand Stamp & Title */}
         <div className="login-header">
-          <div className="login-brand" aria-label="KR40 Mission">
+          <div className="login-brand" aria-label="KR40 Korean study plan">
             <span className="brand-mark login-brand-mark" aria-hidden="true">40</span>
             <span className="login-wordmark">KR40</span>
           </div>
@@ -36,7 +36,7 @@ export function Kr40LoginScreen({ onPreviewBaseline }: Kr40LoginScreenProps) {
             Korean for IW-FCV 2026
           </h1>
           <p className="login-subtitle">
-            40-day focused conversational mission cockpit.
+            40-day focused Korean conversation workspace.
           </p>
         </div>
 
@@ -97,7 +97,7 @@ export function Kr40LoginScreen({ onPreviewBaseline }: Kr40LoginScreenProps) {
         </div>
 
         {/* Feature Highlights */}
-        <div className="login-pillars" aria-label="Mission features">
+        <div className="login-pillars" aria-label="Study plan features">
           <div className="pillar-item">
             <span className="pillar-icon" aria-hidden="true">
               <Icon name="target" size={16} />

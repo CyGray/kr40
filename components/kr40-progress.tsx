@@ -372,7 +372,7 @@ export function Kr40Progress({
         <div>
           <p className="eyebrow">Evidence ledger · confidence visible</p>
           <h1 className="view-title">Progress without a single level.</h1>
-          <p className="view-lede">Seven mission skills stay separate. A score without observable evidence stays blank.</p>
+          <p className="view-lede">Seven skill areas stay separate. A score without observable evidence stays blank.</p>
         </div>
         <div className="view-header-reading tabular">
           <strong>{snapshot.readinessKnown ? `${snapshot.readiness}%` : "—"}</strong>
@@ -387,7 +387,7 @@ export function Kr40Progress({
             <p className="section-label">Skill profile</p>
             <h2 id="skill-profile-heading">Read score, signal, and confidence together.</h2>
           </div>
-          <span className="ledger-caption">Not CEFR · mission signal</span>
+          <span className="ledger-caption">Not CEFR · local skill signal</span>
         </div>
         <div className="skill-profile-table">
           {SKILL_ORDER.map((skill) => {
@@ -428,7 +428,7 @@ export function Kr40Progress({
         </div>
 
         <div className="progress-metrics-panel" aria-labelledby="progress-metrics-heading">
-          <p className="section-label">Mission rhythm</p>
+          <p className="section-label">Practice rhythm</p>
           <h2 id="progress-metrics-heading">Momentum is more than streak.</h2>
           <div className="progress-metric-lines">
             <div><span>Consistency</span><strong className="tabular">{snapshot.momentum.consistencyDays}/7</strong></div>

@@ -3,7 +3,7 @@ import { deriveItemProgress, evidenceResultForType } from "./mastery";
 import { deriveSevenDayMomentum } from "./momentum";
 import { clampScore, clampUnit, roundScore } from "./numbers";
 import { missionDayAt, toMissionDate } from "./mission";
-import { PLANNER_TUNING } from "./tuning";
+import { PLANNER_TUNING, SKILL_PROFICIENCY_TUNING } from "./tuning";
 import type {
   AdaptiveDailyPlanInput,
   CurriculumActivity,
@@ -50,6 +50,9 @@ export interface LearnerProjectionInput {
 interface Observation {
   score: number;
   confidence: number;
+  /** How safely this observation generalizes beyond its exact practice task. */
+  proficiencyReach: number;
+  contextKey: string;
   evidence: boolean;
   success?: boolean;
   at: string;
@@ -83,14 +86,31 @@ function addObservation(
   at: string,
   evidence: boolean,
   success?: boolean,
+  proficiencyReach = 1,
+  contextKey = "unknown",
 ): void {
   map[skill].push({
     score: clampUnit(score),
     confidence: clampUnit(confidence),
+    proficiencyReach: clampUnit(proficiencyReach),
+    contextKey,
     evidence,
     success,
     at,
   });
+}
+
+function evidenceProficiencyReach(event: Evidence): number {
+  if (event.source === "assessment") return SKILL_PROFICIENCY_TUNING.assessmentEvidenceReach;
+  if (event.itemId) return SKILL_PROFICIENCY_TUNING.itemEvidenceReach;
+  if (event.sessionId) return SKILL_PROFICIENCY_TUNING.sessionEvidenceReach;
+  return SKILL_PROFICIENCY_TUNING.standaloneEvidenceReach;
+}
+
+function evidenceContextKey(event: Evidence): string {
+  if (event.itemId) return `item:${event.itemId}`;
+  if (event.sessionId) return `session:${event.sessionId}`;
+  return `evidence:${event.type}`;
 }
 
 function eventScore(result: EvidenceResult | undefined): number {
@@ -244,6 +264,8 @@ function addEvidenceObservations(
         event.createdAt,
         true,
         result === "success" ? true : result === "failure" ? false : undefined,
+        evidenceProficiencyReach(event),
+        evidenceContextKey(event),
       );
     }
   }
@@ -256,9 +278,9 @@ function addSessionObservations(map: ObservationMap, sessions: readonly Learning
     const at = session.endedAt ?? session.startedAt;
     const koreanRatio = ratio(finite(metrics.koreanRatio));
     if (koreanRatio !== undefined) {
-      addObservation(map, Skill.SPEAKING, koreanRatio, 0.6, at, false);
+      addObservation(map, Skill.SPEAKING, koreanRatio, 0.6, at, false, undefined, 1, `session:${session.id}`);
       if (session.scenarioId || session.type === "conversation") {
-        addObservation(map, Skill.CONFERENCE, koreanRatio, 0.35, at, false);
+        addObservation(map, Skill.CONFERENCE, koreanRatio, 0.35, at, false, undefined, 1, `session:${session.id}`);
       }
     }
 
@@ -276,6 +298,9 @@ function addSessionObservations(map: ObservationMap, sessions: readonly Learning
         0.7,
         at,
         false,
+        undefined,
+        1,
+        `session:${session.id}`,
       );
     }
 
@@ -288,6 +313,9 @@ function addSessionObservations(map: ObservationMap, sessions: readonly Learning
         0.55,
         at,
         false,
+        undefined,
+        1,
+        `session:${session.id}`,
       );
     }
 
@@ -295,13 +323,13 @@ function addSessionObservations(map: ObservationMap, sessions: readonly Learning
     const successfulRepairs = finite(metrics.successfulRepairs);
     if (repairAttempts !== undefined && repairAttempts > 0 && successfulRepairs !== undefined) {
       const repairRatio = successfulRepairs / repairAttempts;
-      addObservation(map, Skill.SPEAKING, repairRatio, 0.45, at, false);
-      addObservation(map, Skill.CONFERENCE, repairRatio, 0.3, at, false);
+      addObservation(map, Skill.SPEAKING, repairRatio, 0.45, at, false, undefined, 1, `session:${session.id}`);
+      addObservation(map, Skill.CONFERENCE, repairRatio, 0.3, at, false, undefined, 1, `session:${session.id}`);
     }
 
     const latency = finite(metrics.responseLatencyMs);
     if (latency !== undefined) {
-      addObservation(map, Skill.AUTOMATICITY, 1 - Math.min(1, latency / 5_000), 0.45, at, false);
+      addObservation(map, Skill.AUTOMATICITY, 1 - Math.min(1, latency / 5_000), 0.45, at, false, undefined, 1, `session:${session.id}`);
     }
   }
 }
@@ -348,16 +376,28 @@ function recordFromObservations(skill: SkillKey, observations: readonly Observat
       ...(latest ? { updatedAt: latest } : {}),
     };
   }
+  const proficiencyWeight = observations.reduce(
+    (sum, observation) => sum + observation.confidence * observation.proficiencyReach,
+    0,
+  );
   const weightedScore = observations.reduce(
-    (sum, observation) => sum + observation.score * observation.confidence,
+    (sum, observation) => sum + observation.score * observation.confidence * observation.proficiencyReach,
     0,
   );
   const averageConfidence = totalConfidence / observations.length;
   // A single observation is useful but should not read as a settled skill.
   const sampleCoverage = 1 - 1 / (observations.length + 1);
+  const evidenceCoverage = clampUnit(
+    proficiencyWeight / SKILL_PROFICIENCY_TUNING.evidenceWeightForFullScale,
+  );
+  const contextCount = new Set(observations.map((observation) => observation.contextKey)).size;
+  const breadthCoverage = SKILL_PROFICIENCY_TUNING.minimumBreadthFactor +
+    (1 - SKILL_PROFICIENCY_TUNING.minimumBreadthFactor) *
+      clampUnit(contextCount / SKILL_PROFICIENCY_TUNING.contextsForFullBreadth);
+  const observedPerformance = weightedScore / Math.max(proficiencyWeight, 1e-9);
   return {
     skill,
-    score: roundScore((weightedScore / Math.max(totalConfidence, 1e-9)) * 100),
+    score: roundScore(observedPerformance * evidenceCoverage * breadthCoverage * 100),
     confidence: clampUnit(averageConfidence * sampleCoverage),
     evidenceCount,
     sessionCount,

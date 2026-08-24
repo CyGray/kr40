@@ -93,14 +93,14 @@ export function Kr40Shell({
     <div className="kr40-app">
       <a className="skip-link" href="#main-content">Skip to content</a>
 
-      <aside className="kr40-sidebar" aria-label="KR40 mission navigation">
+      <aside className="kr40-sidebar" aria-label="KR40 primary navigation">
         <Link className="brand-lockup brand-lockup-sidebar" href="/" aria-label="KR40 Home">
           <span className="brand-mark" aria-hidden="true">40</span>
           <span className="brand-wordmark">KR40</span>
         </Link>
 
         <div className="sidebar-mission">
-          <span className="section-label">Mission</span>
+          <span className="section-label">Study plan</span>
           <strong>IW-FCV 2026</strong>
           <span>Sep 30 · {snapshot.daysRemaining} days remaining</span>
         </div>

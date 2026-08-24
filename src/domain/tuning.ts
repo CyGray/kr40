@@ -41,6 +41,21 @@ export const READINESS_TUNING_WEIGHTS: Readonly<Record<SkillKey, number>> = {
   pronunciation: 0.05,
 };
 
+/**
+ * A skill percentage represents broad usable proficiency, not the hit rate of
+ * a tiny practice sample. Item drills therefore count as narrow evidence,
+ * while assessment and session observations generalize more strongly.
+ */
+export const SKILL_PROFICIENCY_TUNING = {
+  evidenceWeightForFullScale: 12,
+  contextsForFullBreadth: 4,
+  minimumBreadthFactor: 0.8,
+  itemEvidenceReach: 0.2,
+  standaloneEvidenceReach: 0.35,
+  sessionEvidenceReach: 0.5,
+  assessmentEvidenceReach: 1,
+} as const;
+
 export interface MasteryEvidenceDelta {
   receptive: number;
   productive: number;

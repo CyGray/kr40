@@ -68,7 +68,7 @@ test("SSR baseline, data, empty-review, and due-review states expose truthful vi
   }));
   assert.match(baselineHome, /IW-FCV readiness/);
   assert.match(baselineHome, />—</);
-  assert.match(baselineHome, /awaiting baseline/);
+  assert.match(baselineHome, /Complete baseline speaking and listening checks/);
   assert.match(baselineHome, /Input/);
   assert.match(baselineHome, /Fluency/);
 
@@ -90,8 +90,12 @@ test("SSR baseline, data, empty-review, and due-review states expose truthful vi
     status: "ready",
   }));
   assert.match(dataHome, /37%/);
-  assert.match(dataHome, /80% confidence/);
-  assert.match(dataHome, /Projection synced\. Counts move only/);
+  assert.doesNotMatch(dataHome, /80% confidence/);
+  assert.match(dataHome, /Progress synced\. Scores and counts move only/);
+  assert.match(dataHome, /Skill profile/);
+  assert.match(dataHome, /Counts, not scores/);
+  assert.match(dataHome, /Used unprompted/);
+  assert.doesNotMatch(dataHome, /\b(?:Mission|Derived)\b/);
   assert.doesNotMatch(dataHome, /Empty state is intentional/);
   const dataShell = render(createElement(Kr40Shell, {
     initialView: "home",

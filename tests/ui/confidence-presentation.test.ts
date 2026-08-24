@@ -41,7 +41,7 @@ function snapshotWithListening(
   };
 }
 
-test("known skill scores keep sparse confidence visible", () => {
+test("Home shows skill values without confidence while Progress keeps detail", () => {
   const snapshot = snapshotWithListening(
     { value: 42, known: true, confidence: 20 },
     { value: 37, known: true, confidence: 0.72 },
@@ -51,7 +51,7 @@ test("known skill scores keep sparse confidence visible", () => {
   const progress = render(createElement(Kr40Progress, { snapshot, status: "ready" }));
 
   assert.match(home, /42/);
-  assert.match(home, /20% confidence/);
+  assert.doesNotMatch(home, /20% confidence/);
   assert.match(progress, /42/);
   assert.match(progress, /20% confidence/);
 });
@@ -65,15 +65,16 @@ test("unknown skill and readiness values do not render as mastered", () => {
   const home = render(createElement(Kr40Home, { snapshot, status: "ready" }));
   const progress = render(createElement(Kr40Progress, { snapshot, status: "ready" }));
 
-  assert.match(home, /unknown · awaiting enough signal/);
-  assert.match(home, /Listening.*unknown/);
+  assert.match(home, /More speaking and listening checks needed/);
+  assert.match(home, /Listening/);
+  assert.match(home, />—</);
   assert.match(progress, /unknown · awaiting enough signal/);
   assert.match(progress, /unknown · confidence pending/);
   assert.match(progress, />—</);
   assert.doesNotMatch(home, /--progress: 77%/);
 });
 
-test("readiness confidence stays next to the readiness score on Home and Progress", () => {
+test("Home shows one readiness number while Progress retains confidence detail", () => {
   const snapshot = snapshotWithListening(
     { value: 42, known: true, confidence: 60 },
     { value: 61, known: true, confidence: 0.35 },
@@ -83,7 +84,7 @@ test("readiness confidence stays next to the readiness score on Home and Progres
   const progress = render(createElement(Kr40Progress, { snapshot, status: "ready" }));
 
   assert.match(home, /61%/);
-  assert.match(home, /35% confidence/);
+  assert.doesNotMatch(home, /35% confidence/);
   assert.match(progress, /61%/);
   assert.match(progress, /35% confidence/);
 });

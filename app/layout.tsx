@@ -1,5 +1,18 @@
 import type { Metadata, Viewport } from "next";
 
+import "@fontsource/gowun-batang/korean-400.css";
+import "@fontsource/gowun-batang/korean-700.css";
+import "@fontsource/gowun-batang/latin-400.css";
+import "@fontsource/gowun-batang/latin-700.css";
+import "@fontsource/ibm-plex-sans-kr/korean-400.css";
+import "@fontsource/ibm-plex-sans-kr/korean-500.css";
+import "@fontsource/ibm-plex-sans-kr/korean-600.css";
+import "@fontsource/ibm-plex-sans-kr/korean-700.css";
+import "@fontsource/ibm-plex-sans-kr/latin-400.css";
+import "@fontsource/ibm-plex-sans-kr/latin-500.css";
+import "@fontsource/ibm-plex-sans-kr/latin-600.css";
+import "@fontsource/ibm-plex-sans-kr/latin-700.css";
+
 import { PwaRegister } from "@/components/pwa-register";
 import { Kr40AuthProvider } from "@/components/kr40-auth-provider";
 

@@ -236,7 +236,7 @@ export function Kr40Learn({
         <div className="learn-board-intro">
           <p className="section-label">Inventory lanes</p>
           <h2 id="learn-board-heading">Filter the thing you mean to practice.</h2>
-          <p>{previewOnly ? "Preview vocabulary shows the shape of the inventory only. No stage or mastery is claimed until a projection supplies item progress." : "Stages below come from itemProgress derived from evidence. The UI never writes a stage."}</p>
+          <p>{previewOnly ? "Preview vocabulary shows the shape of the inventory only. No stage or mastery is claimed until a projection supplies item progress." : "Stages below come from item progress rebuilt from evidence. The UI never writes a stage."}</p>
         </div>
         <div className="learn-filters">
           <div className="filter-group learn-search-group">
@@ -279,7 +279,7 @@ export function Kr40Learn({
 
       <section className="inventory-ledger" aria-label="Learning item inventory">
         <div className="inventory-ledger-head">
-          <span>Item</span><span>Type · stage</span><span>Mission tags</span><span>{visibleItems.length} shown · Review action</span>
+          <span>Item</span><span>Type · stage</span><span>Priority tags</span><span>{visibleItems.length} shown · Review action</span>
         </div>
         {visibleItems.length ? visibleItems.map((item) => {
           const stage = itemStage(item.id, data?.itemProgress);
@@ -357,7 +357,7 @@ export function Kr40Learn({
             <span className="empty-ledger-mark" aria-hidden="true"><Icon name="book" size={20} /></span>
             <div>
               <strong>{previewOnly ? "Projection inventory not connected" : "No items match this lens"}</strong>
-              <p>{previewOnly ? "The three lanes are ready. Connect languageItems + derived itemProgress to populate real records." : searchQuery ? `No loaded item matches “${searchQuery}”. Try a Korean, English, or tag fragment.` : stageFilter === "productive-gap" ? "No loaded item currently shows receptive knowledge ahead of productive recall." : "Try a wider filter. Mastery remains untouched until evidence is emitted."}</p>
+              <p>{previewOnly ? "The three lanes are ready. Connect language items and item progress to populate real records." : searchQuery ? `No loaded item matches “${searchQuery}”. Try a Korean, English, or tag fragment.` : stageFilter === "productive-gap" ? "No loaded item currently shows receptive knowledge ahead of productive recall." : "Try a wider filter. Mastery remains untouched until evidence is emitted."}</p>
             </div>
           </div>
         )}

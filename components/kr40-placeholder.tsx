@@ -32,7 +32,7 @@ const COPY: Record<Exclude<ViewKey, "home">, PlaceholderCopy> = {
     modules: [
       { title: "Chunks first", detail: <>Reusable Korean such as <span lang="ko">~에 관심이 있어요</span> stays tied to a situation.</>, icon: "book" },
       { title: "Productive gap", detail: "Receptive knowledge and what Kyle can actually say remain separate.", icon: "target" },
-      { title: "Review queue", detail: "Failures return soon; success earns more space without leaving the mission.", icon: "pulse" },
+      { title: "Review queue", detail: "Failures return soon; success earns more space without losing continuity.", icon: "pulse" },
     ],
   },
   speak: {
@@ -52,7 +52,7 @@ const COPY: Record<Exclude<ViewKey, "home">, PlaceholderCopy> = {
     description: "Canonical responsibility: expose listening, speaking, productive vocabulary, grammar and chunks, automaticity, pronunciation, and conference Korean.",
     icon: "trend",
     modules: [
-      { title: "Skill profile", detail: "Seven mission signals stay separate so one strong area cannot hide another.", icon: "trend" },
+      { title: "Skill profile", detail: "Seven skill signals stay separate so one strong area cannot hide another.", icon: "trend" },
       { title: "Conversation evidence", detail: "Speaking duration, Korean ratio, English escapes, latency, repair, and initiative.", icon: "mic" },
       { title: "Boss battles", detail: "Milestones from baseline to full IW-FCV simulation, measured against usable communication.", icon: "flag" },
     ],

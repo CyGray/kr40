@@ -2,6 +2,28 @@
 
 KR40 follows Semantic Versioning. Canonical learning behavior stays defined by `KR40_STUDY_PLAN.md` and `KR40_APP_CONTEXT.md`.
 
+## [1.0.7] - 2026-08-24
+
+### Scoring correctness
+
+- **Calibrated proficiency**: Skill percentages now combine observed performance, evidence coverage, and task breadth. Narrow item practice has limited reach, session observations reach further, and formal assessment evidence carries the most weight.
+- **Truthful readiness**: Home reports one fixed-weight readiness value across all seven skills. Unknown or untested skills contribute zero instead of allowing a tiny successful sample to read as broad ability.
+- **Honest productive progress**: Productive stages are labeled as item counts—recognized, recalled, used unprompted, and automatic—not as proficiency percentages.
+
+### Interface system and Home
+
+- Rebuilt Home around a custom curved conversation instrument, evidence rails, an open phase route, and one deliberate practice band instead of nested card stacks.
+- Added Korean display/body typography with offline Fontsource packages, bespoke Hangul marks, rhythm ticks, a brush arc, and a seal-style indicator.
+- Added a repository interface contract that requires every container boundary to earn its place and records the project-specific visual direction in `.interface-design/system.md`.
+- Installed repository-local frontend design and UI testing skills under `.agents/skills/` for future Codex turns.
+- Removed redundant balance content and user-facing `Mission`/`Derived` labels from the affected interface copy.
+
+### Validation
+
+- 147 unit/domain/server tests pass cleanly.
+- Strict TypeScript typecheck, ESLint, diff validation, and Next.js 16 production build pass.
+- Production Playwright rendering passed at 1440×1000 and 390×844 with all target Home sections present, loaded project fonts, no console/page errors, no failed responses, no framework overlays, and no horizontal overflow. The primary action navigates to `/today`.
+
 ## [1.0.6] - 2026-08-24
 
 ### UI/UX

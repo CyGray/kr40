@@ -112,7 +112,7 @@ export function Kr40Conference({
           <p className="view-lede">A compact briefing board for introductions, research conversations, professor turns, and repair. Personal details stay editable.</p>
         </div>
         <div className="view-header-seal view-header-seal-wide">
-          <span className="section-label">Mission</span>
+          <span className="section-label">Conference focus</span>
           <strong>IW-FCV</strong>
           <small>Reference pack · Day {snapshot.day}</small>
         </div>
@@ -170,7 +170,7 @@ export function Kr40Conference({
               <div className="move-ledger">
                 {PROFESSOR_MOVES.map((move, index) => <article className="move-row" key={move.label}><span className="prompt-number tabular">0{index + 1}</span><div><strong>{move.label}</strong><p lang="ko">{move.korean}</p><small>{move.detail}</small></div></article>)}
               </div>
-              <p className="guide-callout"><Icon name="flag" size={17} /><span>Ask about their work, listen for one usable detail, then offer a short follow-up. Initiative is part of the mission.</span></p>
+              <p className="guide-callout"><Icon name="flag" size={17} /><span>Ask about their work, listen for one usable detail, then offer a short follow-up. Initiative is part of the conversation.</span></p>
             </div>
           ) : null}
 

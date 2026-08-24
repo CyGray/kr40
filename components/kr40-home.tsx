@@ -17,19 +17,19 @@ const MISSION_PHASES = [
 
 const KOREAN_ABILITY_PROFILES: Record<number, { summary: string }> = {
   1: {
-    summary: "You can greet researchers respectfully (안녕하십니까), introduce your USLS affiliation and computer vision focus, use core formal endings (-습니다 / -어요), and comfortably ask speakers to slow down or repeat (다시 말씀해 주세요).",
+    summary: "Build respectful researcher greetings (안녕하십니까), a clear USLS and computer vision introduction, core formal endings (-습니다 / -어요), and automatic slow-down or repeat requests (다시 말씀해 주세요).",
   },
   2: {
-    summary: "You can connect ideas spontaneously with -고 and -지만, describe ongoing lab experiments, follow tech conversations, and ask natural clarifying questions without relying on scripts.",
+    summary: "Connect ideas spontaneously with -고 and -지만, describe ongoing lab experiments, follow tech conversations, and ask natural clarifying questions without relying on scripts.",
   },
   3: {
-    summary: "You can clearly explain LS-Face architecture, discuss face recognition benchmarks, navigate poster sessions, and ask concise questions about other papers.",
+    summary: "Explain LS-Face architecture clearly, discuss face recognition benchmarks, navigate poster sessions, and ask concise questions about other papers.",
   },
   4: {
-    summary: "You can address faculty using natural formal honorifics (-시-, 드리다), discuss academic interests with professors, and execute graceful conversation exits.",
+    summary: "Address faculty using natural formal honorifics (-시-, 드리다), discuss academic interests with professors, and execute graceful conversation exits.",
   },
   5: {
-    summary: "You can sustain 10-minute spontaneous conference interactions under live pressure, handle unexpected questions smoothly, and communicate with resilience at IW-FCV.",
+    summary: "Sustain 10-minute spontaneous conference interactions under live pressure, handle unexpected questions smoothly, and communicate with resilience at IW-FCV.",
   },
 };
 
@@ -40,14 +40,14 @@ const STRAND_ICONS: Record<string, IconName> = {
   fluency: "zap",
 };
 
-const SKILL_ICONS: Record<string, IconName> = {
-  Listening: "headphones",
-  Speaking: "mic",
-  Vocabulary: "book",
-  Grammar: "clipboard",
-  Repair: "refresh",
-  Pronunciation: "zap",
-  "Conference Korean": "users",
+const SKILL_MARKS: Record<string, string> = {
+  Listening: "듣",
+  Speaking: "말",
+  "Productive vocabulary": "어휘",
+  "Grammar & chunks": "문법",
+  Automaticity: "속도",
+  Pronunciation: "발음",
+  "Conference Korean": "학회",
 };
 
 function formatMissionDate(day: number, missionDate?: string): string {
@@ -84,13 +84,12 @@ function progressStyle(value: number): CSSProperties {
   return { "--progress": `${Math.min(100, Math.max(0, value))}%` } as CSSProperties;
 }
 
-function phaseAt(day: number) {
-  return MISSION_PHASES.find((phase) => day >= phase.start && day <= phase.end) ?? MISSION_PHASES[4];
+function svgCoordinate(value: number): number {
+  return Math.round(value * 1_000) / 1_000;
 }
 
-function skillSignalLabel(known: boolean | undefined, confidence: number | undefined): string {
-  if (!known) return "unknown";
-  return confidence === undefined ? "confidence pending" : `${Math.round(confidence)}% confidence`;
+function phaseAt(day: number) {
+  return MISSION_PHASES.find((phase) => day >= phase.start && day <= phase.end) ?? MISSION_PHASES[4];
 }
 
 export function Kr40Home({
@@ -109,13 +108,12 @@ export function Kr40Home({
   const dateFormatted = formatMissionDate(snapshot.day, snapshot.missionDate);
 
   const readinessText = snapshot.readinessKnown ? `${snapshot.readiness}%` : "—";
-  const readinessSignal = snapshot.readinessKnown
-    ? snapshot.readinessConfidence !== undefined
-      ? `${Math.round(snapshot.readinessConfidence * 100)}% confidence`
-      : "confidence pending"
+  const readinessValue = snapshot.readinessKnown ? Math.min(100, Math.max(0, snapshot.readiness)) : 0;
+  const readinessExplanation = snapshot.readinessKnown
+    ? "Performance × evidence coverage × task breadth across listening, speaking, productive vocabulary, grammar and chunks, automaticity, pronunciation, and conference Korean."
     : snapshot.hasEvidence
-      ? "unknown · awaiting enough signal"
-      : "unknown · awaiting baseline";
+      ? "More speaking and listening checks needed before readiness can be scored."
+      : "Complete baseline speaking and listening checks to establish a starting point.";
 
   return (
     <div className="home-page home-page-refined" aria-busy={status === "loading"}>
@@ -135,8 +133,144 @@ export function Kr40Home({
         </div>
       </header>
 
-      {/* Primary Segmented Progress Timeline & Your Progress */}
-      <section className="timeline-ability-section" aria-label={`Timeline: Day ${snapshot.day} of ${snapshot.totalDays}`}>
+      {/* Readiness instrument and evidence profile */}
+      <section
+        className="home-readiness-stage"
+        aria-labelledby="readiness-heading"
+      >
+        <div className="readiness-instrument">
+          <div className="home-section-heading">
+            <p className="section-label">IW-FCV readiness</p>
+            <h2 id="readiness-heading">Overall readiness</h2>
+          </div>
+
+          <div
+            className="readiness-dial"
+            role={snapshot.readinessKnown ? "meter" : undefined}
+            aria-label={snapshot.readinessKnown ? "IW-FCV readiness" : undefined}
+            aria-valuenow={snapshot.readinessKnown ? snapshot.readiness : undefined}
+            aria-valuemin={snapshot.readinessKnown ? 0 : undefined}
+            aria-valuemax={snapshot.readinessKnown ? 100 : undefined}
+          >
+            <svg className="readiness-dial-svg" viewBox="0 0 320 190" aria-hidden="true">
+              <text className="readiness-dial-hangul" x="160" y="132" textAnchor="middle">말</text>
+              {Array.from({ length: 21 }, (_, index) => {
+                const angle = Math.PI - (index / 20) * Math.PI;
+                const inner = index % 5 === 0 ? 127 : 132;
+                const outer = 139;
+                return (
+                  <line
+                    className={snapshot.readinessKnown && index <= readinessValue / 5 ? "readiness-tick readiness-tick-active" : "readiness-tick"}
+                    key={index}
+                    x1={svgCoordinate(160 + inner * Math.cos(angle))}
+                    x2={svgCoordinate(160 + outer * Math.cos(angle))}
+                    y1={svgCoordinate(154 - inner * Math.sin(angle))}
+                    y2={svgCoordinate(154 - outer * Math.sin(angle))}
+                  />
+                );
+              })}
+              <path
+                className="readiness-brush-shadow"
+                d="M 32 154 A 128 128 0 0 1 288 154"
+                fill="none"
+                pathLength="100"
+              />
+              <path
+                className="readiness-brush-track"
+                d="M 44 154 A 116 116 0 0 1 276 154"
+                fill="none"
+                pathLength="100"
+              />
+              <path
+                className="readiness-brush-fill"
+                d="M 44 154 A 116 116 0 0 1 276 154"
+                fill="none"
+                pathLength="100"
+                strokeDasharray={`${readinessValue} 100`}
+              />
+              {snapshot.readinessKnown ? (
+                <circle
+                  className="readiness-needle-seal"
+                  cx={svgCoordinate(160 + 116 * Math.cos(Math.PI - (readinessValue / 100) * Math.PI))}
+                  cy={svgCoordinate(154 - 116 * Math.sin(Math.PI - (readinessValue / 100) * Math.PI))}
+                  r="7"
+                />
+              ) : null}
+              <text className="readiness-scale-number" x="36" y="177">0</text>
+              <text className="readiness-scale-number" x="272" y="177">100</text>
+            </svg>
+
+            <div className="readiness-readout">
+              <strong className="tabular">{readinessText}</strong>
+              <span>ready</span>
+            </div>
+          </div>
+
+          <p className="readiness-explanation">{readinessExplanation}</p>
+        </div>
+
+        <div className="progress-ledger">
+          <div className="progress-ledger-heading">
+            <div>
+              <p className="section-label">Overall progress</p>
+              <h3>Skill profile</h3>
+            </div>
+            <Link className="card-action-link" href="/progress">
+              Details <Icon name="chevron-right" size={13} />
+            </Link>
+          </div>
+
+          <div className="skills-meter-list" aria-label="Skill overview">
+            {snapshot.skills.map((skill) => {
+              return (
+                <div className="skill-meter-row" key={skill.label}>
+                  <span className="skill-korean-mark" aria-hidden="true">{SKILL_MARKS[skill.label] ?? "능"}</span>
+                  <span className="skill-meter-label">{skill.label}</span>
+                  <div className="skill-meter-line" aria-hidden="true">
+                    <span style={progressStyle(skill.known ? skill.value : 0)} />
+                  </div>
+                  <strong className="skill-meter-val tabular">{skill.known ? `${skill.value}%` : "—"}</strong>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="productive-rail" aria-label="Productive learning counts">
+            <p className="section-label">Productive progress</p>
+            <dl>
+              {[
+                ["Recognized", snapshot.productiveCounts.recognized, "book"],
+                ["Recalled", snapshot.productiveCounts.recallable, "target"],
+                ["Used unprompted", snapshot.productiveCounts.productive, "mic"],
+                ["Automatic", snapshot.productiveCounts.automatic, "zap"],
+              ].map(([label, value]) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd className="tabular">{value}</dd>
+                </div>
+              ))}
+            </dl>
+            <p>Counts, not scores. “Used unprompted” means one observed spontaneous use.</p>
+          </div>
+        </div>
+      </section>
+
+      {/* Current phase */}
+      <section
+        className="timeline-ability-section"
+        aria-label={`Current phase: ${phase.title}. Day ${snapshot.day} of ${snapshot.totalDays}`}
+      >
+        <div className="phase-heading-row">
+          <div>
+            <p className="section-label">Current phase · {phaseIndex} of {MISSION_PHASES.length}</p>
+            <h2>{phase.title}</h2>
+          </div>
+          <span className="phase-day-stamp tabular">
+            <b>{snapshot.day}</b>
+            <small>of {snapshot.totalDays}</small>
+          </span>
+        </div>
+
         {/* Multi-Segment Timeline Track */}
         <div className="segmented-timeline-track">
           <div
@@ -145,7 +279,7 @@ export function Kr40Home({
           />
         </div>
 
-        {/* 5-Phase Segment Labels with Calendar Dates & Filled Map Pin */}
+        {/* Five-phase route */}
         <div className="segmented-phase-labels" aria-hidden="true">
           {MISSION_PHASES.map((item) => {
             const isCurrent = snapshot.day >= item.start && snapshot.day <= item.end;
@@ -170,28 +304,22 @@ export function Kr40Home({
           })}
         </div>
 
-        {/* Motivating "Your Progress" Focus Surface */}
-        <div className="spoken-ability-focus" aria-label="Your progress and capabilities">
-          <div className="ability-focus-header">
-            <span className="ability-focus-tag">
-              <Icon name="sparkles" size={12} />
-              <span>Your Progress</span>
-            </span>
-            <span className="ability-phase-badge">{phase.title}</span>
+        <div className="spoken-ability-focus" aria-label="Current capability target">
+          <span className="ability-hangul-mark" aria-hidden="true">단계</span>
+          <div>
+            <p className="section-label">Capability target</p>
+            <p className="ability-focus-text">{abilitySummary}</p>
           </div>
-          <p className="ability-focus-text">
-            {abilitySummary}
-          </p>
         </div>
       </section>
 
-      {/* Hero: Next Best Action Card */}
+      {/* One purposeful action band */}
       <section className="focus-action-card hero-action-surface" aria-label="Next best action">
         <div className="focus-action-header">
           <div className="focus-tag-group">
             <span className="focus-tag">
               <Icon name="sparkles" size={12} />
-              <span>Next Best Action</span>
+              <span>Practice next</span>
             </span>
             <span className="focus-strand-info tabular">
               <Icon name={STRAND_ICONS[snapshot.nextAction.strand.toLowerCase()] ?? "play"} size={13} />
@@ -215,14 +343,13 @@ export function Kr40Home({
         </div>
       </section>
 
-      {/* Main Grid: Left = Four Strands (Unboxed 2x2 Grid with Base/Gold Liquid Animation), Right = Readiness & Momentum */}
+      {/* Practice rails and near-term signals */}
       <div className="cockpit-grid">
-        {/* Left Column: Four Strands Balance (2x2 Grid of 1x1 Centered Liquid Cards) */}
         <section className="strands-section-unboxed" aria-labelledby="strands-heading">
           <div className="strands-header-row">
             <div>
               <p className="section-label">Today · Four Strands</p>
-              <h2 id="strands-heading" className="card-heading">Four Strands Balance</h2>
+              <h2 id="strands-heading" className="card-heading">Four Strands balance</h2>
             </div>
             <div className="strands-total-pill tabular">
               <strong>{completedMinutes}</strong>
@@ -230,68 +357,44 @@ export function Kr40Home({
             </div>
           </div>
 
-          <div className="strands-2x2-grid" role="list" aria-label="Four Strands 2x2 grid">
-            {snapshot.strands.map((strand) => {
-              // 0-10m fully fills the card with base color
-              const basePercent = Math.min(100, Math.round((strand.minutes / 10) * 100));
-              // 10-40m fills the card on top with gold
-              const goldPercent = strand.minutes <= 10 ? 0 : Math.min(100, Math.round(((strand.minutes - 10) / 30) * 100));
+          <ol className="strand-rails" aria-label="Four Strands progress">
+            {snapshot.strands.map((strand, index) => {
+              const percent = Math.min(100, Math.round((strand.minutes / strand.targetMinutes) * 100));
               const iconName = STRAND_ICONS[strand.key.toLowerCase()] ?? "play";
 
               return (
-                <div
+                <li
                   key={strand.key}
-                  className={`strand-square-card strand-liquid-${strand.key.toLowerCase()}${goldPercent === 100 ? " strand-gold-complete" : ""}`}
-                  tabIndex={0}
-                  role="listitem"
+                  className={`strand-rail strand-rail-${strand.key.toLowerCase()}`}
                   aria-label={`${strand.label}: ${strand.minutes} of ${strand.targetMinutes} minutes. ${strand.note}`}
                 >
-                  {/* Base Liquid Fill (0 to 10m) */}
-                  <div
-                    className="strand-liquid-base"
-                    style={{ height: `${basePercent}%` }}
+                  <span className="strand-rail-index tabular">{String(index + 1).padStart(2, "0")}</span>
+                  <span className="strand-rail-icon" aria-hidden="true">
+                    <Icon name={iconName} size={18} strokeWidth={1.8} />
+                  </span>
+                  <span className="strand-rail-copy">
+                    <strong>{strand.label}</strong>
+                    <small>{strand.note}</small>
+                  </span>
+                  <span
+                    className="strand-rail-meter"
                     role="meter"
                     aria-label={`${strand.label}: ${strand.minutes} of ${strand.targetMinutes} minutes`}
                     aria-valuenow={Math.min(strand.targetMinutes, Math.max(0, strand.minutes))}
                     aria-valuemin={0}
                     aria-valuemax={strand.targetMinutes}
                   >
-                    <div className="strand-liquid-wave" />
-                  </div>
-
-                  {/* Gold Liquid Fill (10m to 40m) */}
-                  {goldPercent > 0 && (
-                    <div
-                      className="strand-liquid-gold"
-                      style={{ height: `${goldPercent}%` }}
-                      aria-hidden="true"
-                    >
-                      <div className="strand-liquid-wave gold-wave" />
-                    </div>
-                  )}
-
-                  {/* Centered Content: Huge Centered Icon + Centered Title + Minutes */}
-                  <div className="strand-card-foreground-centered">
-                    <div className={`strand-center-icon strand-icon-${strand.key.toLowerCase()}`} aria-hidden="true">
-                      <Icon name={iconName} size={34} strokeWidth={1.8} />
-                    </div>
-                    <div className="strand-center-meta">
-                      <strong className="strand-center-title">{strand.label}</strong>
-                      <span className="strand-center-minutes tabular">
-                        <b>{strand.minutes}</b><small>/{strand.targetMinutes}m</small>
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Hold / Hover Description Overlay */}
-                  <div className="strand-desc-overlay" aria-hidden="true">
-                    <p className="strand-overlay-text">{strand.note}</p>
-                    <span className="strand-overlay-sub">10m floor · 40m target</span>
-                  </div>
-                </div>
+                    <i aria-hidden="true" />
+                    <b style={progressStyle(percent)} aria-hidden="true" />
+                  </span>
+                  <span className="strand-rail-reading tabular">
+                    <b>{strand.minutes}</b>
+                    <small>/{strand.targetMinutes}m</small>
+                  </span>
+                </li>
               );
             })}
-          </div>
+          </ol>
 
           <div className="strands-footer-row">
             <Link className="card-action-link" href="/today">
@@ -300,55 +403,11 @@ export function Kr40Home({
           </div>
         </section>
 
-        {/* Right Column: Readiness + Momentum + Next Milestone */}
         <div className="cockpit-pulse-stack">
-          {/* IW-FCV Readiness Card */}
-          <section className="cockpit-card readiness-card" aria-label="IW-FCV readiness">
-            <div className="card-top-row">
-              <div className="card-title-group">
-                <div className="card-icon-lead readiness-lead" aria-hidden="true">
-                  <Icon name="target" size={16} />
-                </div>
-                <div>
-                  <p className="section-label">IW-FCV readiness</p>
-                  <h2 className="card-heading card-heading-sm">Readiness</h2>
-                </div>
-              </div>
-              <span className="readiness-signal-badge">{readinessSignal}</span>
-            </div>
-
-            <div className="readiness-score-block">
-              <strong className="readiness-score-val tabular">{readinessText}</strong>
-              <p className="readiness-score-note">{snapshot.readinessNote}</p>
-            </div>
-
-            <div
-              className="readiness-meter-track"
-              role={snapshot.readinessKnown ? "meter" : undefined}
-              aria-label={snapshot.readinessKnown ? "IW-FCV readiness" : undefined}
-              aria-valuenow={snapshot.readinessKnown ? snapshot.readiness : undefined}
-              aria-valuemin={snapshot.readinessKnown ? 0 : undefined}
-              aria-valuemax={snapshot.readinessKnown ? 100 : undefined}
-            >
-              <span className="readiness-meter-fill" style={progressStyle(snapshot.readinessKnown ? snapshot.readiness : 0)} />
-            </div>
-
-            <div className="readiness-milestone-chips" aria-hidden="true">
-              <span>Meet</span>
-              <span>Explain</span>
-              <span>Repair</span>
-              <span>Sustain</span>
-            </div>
-          </section>
-
-          {/* Mini Pulse Twin Grid */}
           <div className="pulse-twin-grid">
-            <section className="cockpit-card pulse-mini-card" aria-label="Momentum">
+            <section className="pulse-mini-card" aria-label="Momentum">
               <div className="card-top-row">
                 <div className="mini-icon-title">
-                  <span className="mini-badge-icon momentum-icon" aria-hidden="true">
-                    <Icon name="pulse" size={14} />
-                  </span>
                   <p className="section-label">Momentum</p>
                 </div>
               </div>
@@ -359,13 +418,10 @@ export function Kr40Home({
               </div>
             </section>
 
-            <section className="cockpit-card boss-mini-card" aria-label="Next boss battle">
+            <section className="boss-mini-card" aria-label="Next speaking check">
               <div className="card-top-row">
                 <div className="mini-icon-title">
-                  <span className="mini-badge-icon boss-icon" aria-hidden="true">
-                    <Icon name="award" size={14} />
-                  </span>
-                  <p className="section-label">Next Boss Battle</p>
+                  <p className="section-label">Next speaking check</p>
                 </div>
                 <span className="seal-tag">{snapshot.nextBossBattle.daysAway === 0 ? "Due now" : `${snapshot.nextBossBattle.daysAway}d`}</span>
               </div>
@@ -378,83 +434,16 @@ export function Kr40Home({
         </div>
       </div>
 
-      {/* Evidence Ledger Section (7 Skills + Productive Ladder) */}
-      <section className="cockpit-card evidence-card" aria-labelledby="ledger-heading">
-        <div className="card-top-row">
-          <div className="card-title-group">
-            <div className="card-icon-lead evidence-lead" aria-hidden="true">
-              <Icon name="shield" size={16} />
-            </div>
-            <div>
-              <p className="section-label">Evidence ledger</p>
-              <h2 id="ledger-heading" className="card-heading">Skills & Productive Progress</h2>
-            </div>
-          </div>
-          <Link className="card-action-link" href="/progress">
-            View Progress <Icon name="chevron-right" size={14} />
-          </Link>
-        </div>
-
-        <div className="evidence-split-layout">
-          {/* 7 Mission Skills */}
-          <div className="skills-meter-list" aria-label="Mission skill overview">
-            {snapshot.skills.map((skill) => {
-              const skillIcon = SKILL_ICONS[skill.label] ?? "bar-chart";
-              return (
-                <div className="skill-meter-row" key={skill.label}>
-                  <div className="skill-meter-label">
-                    <span className="skill-icon-name">
-                      <Icon name={skillIcon} size={13} />
-                      <span>{skill.label}</span>
-                    </span>
-                    <small>{skillSignalLabel(skill.known, skill.confidence)}</small>
-                  </div>
-                  <div className="skill-meter-line" aria-hidden="true">
-                    <span style={progressStyle(skill.known ? skill.value : 0)} />
-                  </div>
-                  <strong className="skill-meter-val tabular">{skill.known ? skill.value : "—"}</strong>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Productive Continuum Ladder */}
-          <div className="productive-mini-ladder" aria-label="Productive learning counts">
-            <div className="ladder-header-row">
-              <p className="section-label">Productive Stages</p>
-              <span className="ladder-defense-badge">Auditable</span>
-            </div>
-            <div className="ladder-steps-list">
-              {[
-                ["Recognized", snapshot.productiveCounts.recognized, "book"],
-                ["Recallable", snapshot.productiveCounts.recallable, "target"],
-                ["Productive", snapshot.productiveCounts.productive, "mic"],
-                ["Automatic", snapshot.productiveCounts.automatic, "zap"],
-              ].map(([label, value, icon], index) => (
-                <div className={`ladder-step-box${index === 2 ? " ladder-step-focus" : ""}`} key={label}>
-                  <div className="ladder-step-icon" aria-hidden="true">
-                    <Icon name={icon as IconName} size={13} />
-                  </div>
-                  <span className="ladder-step-title">{label}</span>
-                  <strong className="ladder-step-count tabular">{value}</strong>
-                </div>
-              ))}
-            </div>
-            <p className="ladder-footer-note">Counts move only when observable evidence supports them.</p>
-          </div>
-        </div>
-      </section>
-
-      {/* Baseline / Evidence Footnote */}
+      {/* Sync note */}
       <p className="baseline-note">
         <Icon name="clipboard" size={15} />
         {status === "ready"
-          ? "Projection synced. Counts move only when observable evidence supports them."
+          ? "Progress synced. Scores and counts move only after demonstrated use."
           : status === "loading"
-            ? "Reading the private evidence ledger; derived values stay quiet until sync completes."
+            ? "Reading the private learning record; scores stay hidden until sync completes."
             : status === "offline"
-              ? "Offline reference mode. Reconnect to read or write the private evidence ledger."
-              : "No evidence-backed state is visible yet. Sign in and record observable practice; KR40 derives everything else."}
+              ? "Offline reference mode. Reconnect to read or write the private learning record."
+              : "No progress is visible yet. Sign in and complete the baseline checks."}
       </p>
     </div>
   );

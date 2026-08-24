@@ -238,7 +238,7 @@ export function Kr40Speak({
               <div className="scenario-meta" aria-label="Scenario preparation details">
                 <span>~{selectedScenario.estimatedMinutes ?? "—"} min</span>
                 <span>{scenarioDifficulty(selectedScenario.difficulty)}</span>
-                <span>{Math.round(selectedScenario.conferenceRelevance * 100)}% mission relevance</span>
+                <span>{Math.round(selectedScenario.conferenceRelevance * 100)}% conference relevance</span>
                 {selectedScenario.tags.slice(0, 5).map((tag) => <span className="scenario-meta-tag" key={tag}>{tag}</span>)}
               </div>
               <div className="prompt-timeline">
