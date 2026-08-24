@@ -2,6 +2,17 @@
 
 KR40 follows Semantic Versioning. Canonical learning behavior stays defined by `KR40_STUDY_PLAN.md` and `KR40_APP_CONTEXT.md`.
 
+## [1.0.6] - 2026-08-24
+
+### UI/UX
+
+- **Mobile navigation labels**: Show Home, Today, Learn, Speak, Progress, and Conference names in the narrow-phone bottom navbar for easier navigation.
+
+### Validation
+
+- 145 unit/domain/server tests pass cleanly.
+- Strict TypeScript typecheck, ESLint, and Next.js 16 production build pass.
+
 ## [1.0.5] - 2026-08-24
 
 ### UI/UX & cockpit elevation
