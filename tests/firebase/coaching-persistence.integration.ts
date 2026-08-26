@@ -100,6 +100,101 @@ test("a duration-free Four-Strands completion resumes practice without inventing
   assert.equal(outputActivity?.status, "completed");
 });
 
+test("grammar items round-trip through idempotent evidence-first coaching", async (context) => {
+  assert.ok(process.env.FIRESTORE_EMULATOR_HOST, "Run this test through the Firestore emulator");
+
+  const app = initializeApp(
+    { projectId: "demo-kr40" },
+    `kr40-grammar-coaching-${process.pid}-${Date.now()}`,
+  );
+  context.after(() => deleteApp(app));
+  const db = getFirestore(app);
+  const uid = `grammar-coaching-${process.pid}-${Date.now()}`;
+  const date = todayDateKey();
+  const item = {
+    type: "grammar" as const,
+    korean: "-아/어서",
+    english: "because / so; reason-result connector",
+    tags: ["grammar-core", "connector", "reason"],
+    difficulty: 0.25,
+    importance: 1,
+    conferenceRelevance: 0.8,
+  };
+
+  const created = await upsertLanguageItems(uid, {
+    idempotencyKey: "grammar-upsert-001",
+    source: "chatgpt_mcp",
+    items: [item],
+  }, db);
+  assert.equal(created.duplicate, false);
+  const grammarItemId = created.items[0]!.itemId;
+  assert.equal((await db.collection(`users/${uid}/languageItems`).get()).size, 1);
+
+  const retried = await upsertLanguageItems(uid, {
+    idempotencyKey: "grammar-upsert-001",
+    source: "chatgpt_mcp",
+    items: [item],
+  }, db);
+  assert.equal(retried.duplicate, true);
+  assert.equal(retried.items[0]!.itemId, grammarItemId);
+  assert.equal((await db.collection(`users/${uid}/languageItems`).get()).size, 1);
+
+  const search = await searchLanguageItems(uid, "-아/어서", "grammar", undefined, 20, db);
+  const found = search.items.find((entry) => entry.itemId === grammarItemId);
+  assert.equal(found?.item?.type, "grammar");
+  assert.equal(found?.item?.korean, "-아/어서");
+  assert.equal((await getItemProgress(uid, grammarItemId, db)).item?.type, "grammar");
+
+  await recordEvidence(uid, {
+    idempotencyKey: "grammar-encounter-001",
+    itemId: grammarItemId,
+    skill: "grammarChunks",
+    type: "encounter",
+    source: "chatgpt_mcp",
+    timestamp: `${date}T02:00:00+08:00`,
+  }, db);
+  const afterEncounter = await getItemProgress(uid, grammarItemId, db);
+  assert.equal(afterEncounter.progress?.stage, "encountered");
+  assert.equal(afterEncounter.progress?.productiveMastery, 0);
+
+  await recordEvidence(uid, {
+    idempotencyKey: "grammar-recall-001",
+    itemId: grammarItemId,
+    skill: "grammarChunks",
+    type: "prompted_recall_success",
+    source: "chatgpt_mcp",
+    timestamp: `${date}T02:01:00+08:00`,
+  }, db);
+  await recordEvidence(uid, {
+    idempotencyKey: "grammar-production-001",
+    itemId: grammarItemId,
+    skill: "grammarChunks",
+    type: "spontaneous_production_success",
+    source: "chatgpt_mcp",
+    timestamp: `${date}T02:02:00+08:00`,
+  }, db);
+
+  const afterSuccesses = await getItemProgress(uid, grammarItemId, db);
+  assert.equal(afterSuccesses.item?.type, "grammar");
+  assert.equal(afterSuccesses.progress?.encounterCount, 1);
+  assert.equal(afterSuccesses.progress?.recallCount, 1);
+  assert.equal(afterSuccesses.progress?.spontaneousProductionCount, 1);
+  assert.ok((afterSuccesses.progress?.productiveMastery ?? 0) > 0);
+
+  await recordEvidence(uid, {
+    idempotencyKey: "grammar-error-001",
+    itemId: grammarItemId,
+    skill: "grammarChunks",
+    type: "production_error",
+    source: "chatgpt_mcp",
+    timestamp: `${date}T02:03:00+08:00`,
+  }, db);
+  const afterError = await getItemProgress(uid, grammarItemId, db);
+  assert.equal(afterError.item?.type, "grammar");
+  assert.equal(afterError.progress?.productionErrorCount, 1);
+  assert.ok((afterError.progress?.productiveMastery ?? 0) > 0);
+});
+
 test("mission language, micro-bursts, and checkpoints persist without invented mastery", async (context) => {
   assert.ok(process.env.FIRESTORE_EMULATOR_HOST, "Run this test through the Firestore emulator");
 

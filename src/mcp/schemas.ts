@@ -371,7 +371,16 @@ const assessmentObservationToolSchema = z
     metrics: assessmentMetricsSchema.optional(),
     notes: z.string().max(2_000).optional(),
   })
-  .strict()
+  .strict();
+
+/**
+ * MCP discovery needs an object schema. Apply cross-field score validation at
+ * execution time so clients receive the actual bounded assessment fields.
+ */
+export const recordConversationAssessmentToolSchema = assessmentObservationToolSchema;
+export const recordBossBattleToolSchema = assessmentObservationToolSchema;
+
+const assessmentObservationSchema = assessmentObservationToolSchema
   .superRefine((value, context) => {
     if (value.type !== "baseline" && !Object.values(value.scores).some((score) => score !== undefined)) {
       context.addIssue({
@@ -382,8 +391,8 @@ const assessmentObservationToolSchema = z
     }
   });
 
-export const recordConversationAssessmentSchema = assessmentObservationToolSchema;
-export const recordBossBattleSchema = assessmentObservationToolSchema;
+export const recordConversationAssessmentSchema = assessmentObservationSchema;
+export const recordBossBattleSchema = assessmentObservationSchema;
 
 export type GetLearningSnapshotInput = z.infer<typeof getLearningSnapshotSchema>;
 export type GetTodayPlanInput = z.infer<typeof getTodayPlanSchema>;

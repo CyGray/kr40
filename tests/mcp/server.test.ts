@@ -18,14 +18,32 @@ test("MCP registry exposes the complete KR40 coaching persistence surface", asyn
     const tools = listed.tools;
     const names = tools.map((tool) => tool.name);
     const expectedNames = [
+      "get_learning_snapshot",
+      "get_today_plan",
+      "get_skill_breakdown",
+      "get_due_items",
+      "get_item_progress",
+      "search_language_items",
+      "get_recent_sessions",
+      "get_milestone_progress",
+      "get_conference_context",
+      "record_learning_session",
+      "record_evidence",
+      "record_evidence_batch",
+      "record_review_results",
+      "record_conversation_assessment",
+      "record_boss_battle",
       "upsert_language_items",
-      "save_learning_note",
       "complete_daily_activity",
+      "save_learning_note",
     ];
 
-    assert.equal(names.length, 18);
-    assert.equal(new Set(names).size, 18);
-    for (const name of expectedNames) assert.ok(names.includes(name), `${name} must be registered`);
+    assert.deepEqual([...names].sort(), [...expectedNames].sort());
+
+    for (const tool of tools) {
+      assert.equal(tool.inputSchema.type, "object", `${tool.name} must expose an object input schema`);
+      assert.equal(tool.inputSchema.additionalProperties, false, `${tool.name} must reject unknown fields`);
+    }
 
     const note = tools.find((tool) => tool.name === "save_learning_note");
     assert.ok(note);
@@ -45,6 +63,15 @@ test("MCP registry exposes the complete KR40 coaching persistence surface", asyn
       assert.equal(tool.inputSchema.type, "object");
       assert.equal(tool.inputSchema.additionalProperties, false);
       assert.ok((tool.description?.length ?? 0) > 0);
+    }
+
+    for (const name of ["record_conversation_assessment", "record_boss_battle"]) {
+      const tool = tools.find((entry) => entry.name === name);
+      assert.ok(tool);
+      assert.deepEqual(
+        Object.keys(tool.inputSchema.properties ?? {}).sort(),
+        ["assessmentId", "idempotencyKey", "metrics", "notes", "scenarioId", "scores", "source", "sessionId", "type"].sort(),
+      );
     }
   } finally {
     await client.close();
