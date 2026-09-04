@@ -59,6 +59,55 @@ export const EvidenceResult = {
 export type EvidenceResult =
   (typeof EvidenceResult)[keyof typeof EvidenceResult];
 
+/**
+ * How much retrieval support was present when an observation was made.
+ * These are observation labels, not learner-controlled scores.  The scoring
+ * layer uses them to weight the evidence that was actually observed.
+ */
+export const EvidenceElicitation = {
+  FREE: "free",
+  SEMANTIC_PROMPT: "semantic_prompt",
+  TRANSLATION_PROMPT: "translation_prompt",
+  PARTIAL_HINT: "partial_hint",
+  AFTER_CORRECTION: "after_correction",
+  IMMEDIATE_REPEAT: "immediate_repeat",
+} as const;
+export type EvidenceElicitation =
+  (typeof EvidenceElicitation)[keyof typeof EvidenceElicitation];
+/** Short alias for callers that refer to the field simply as elicitation. */
+export type Elicitation = EvidenceElicitation;
+
+export type EvidenceSupportLevel = 0 | 1 | 2 | 3;
+export type SupportLevel = EvidenceSupportLevel;
+
+/** Context/load labels are ordered from lowest to highest production load. */
+export const EvidenceContext = {
+  ISOLATED: "isolated",
+  CONTROLLED_SENTENCE: "controlled_sentence",
+  CONVERSATION: "conversation",
+  FREE_NARRATION: "free_narration",
+  FAST_NARRATION: "fast_narration",
+} as const;
+export type EvidenceContext =
+  (typeof EvidenceContext)[keyof typeof EvidenceContext];
+/** Alias used by projection consumers that call this context difficulty. */
+export type EvidenceContextDifficulty = EvidenceContext;
+
+export const EvidenceErrorCategory = {
+  GRAMMAR: "grammar",
+  MORPHOLOGY: "morphology",
+  PARTICLE: "particle",
+  VOCABULARY_GAP: "vocabulary_gap",
+  REGISTER: "register",
+  TENSE: "tense",
+  RETRIEVAL: "retrieval",
+  STT_UNCERTAIN: "stt_uncertain",
+  PRONUNCIATION_UNCERTAIN: "pronunciation_uncertain",
+} as const;
+export type EvidenceErrorCategory =
+  (typeof EvidenceErrorCategory)[keyof typeof EvidenceErrorCategory];
+export type ErrorCategory = EvidenceErrorCategory;
+
 export const EvidenceSource = {
   PWA: "pwa",
   CHATGPT_MCP: "chatgpt_mcp",
@@ -212,6 +261,16 @@ export interface ItemProgress {
   /** Applied event ids provide a local idempotency guard; evidence remains canonical. */
   evidenceIds: string[];
   idempotencyKeys?: string[];
+  /** Counts and context observations are derived, optional for old progress rows. */
+  selfCorrectionCount?: number;
+  sttUncertainCount?: number;
+  contextSuccessCounts?: Partial<Record<EvidenceContext, number>>;
+  contextFailureCounts?: Partial<Record<EvidenceContext, number>>;
+  lastSuccessfulContext?: EvidenceContext;
+  lastSuccessfulAt?: ISODateTime;
+  lastFailureContext?: EvidenceContext;
+  lastFailureAt?: ISODateTime;
+  lastFailureEvidenceId?: string;
   dueAt?: ISODateTime;
   lastEvidenceAt?: ISODateTime;
   lastEvidenceType?: EvidenceType;
@@ -220,8 +279,20 @@ export interface ItemProgress {
   updatedAt?: ISODateTime;
 }
 
-export interface EvidenceMetadata {
-  [key: string]: string | number | boolean | null;
+/** Typed observation details carried in metadata for backwards compatibility. */
+export interface EvidenceObservationMetadata {
+  elicitation?: EvidenceElicitation;
+  supportLevel?: EvidenceSupportLevel;
+  context?: EvidenceContext;
+  selfCorrected?: boolean;
+  errorCategory?: EvidenceErrorCategory;
+  producedForm?: string;
+  targetForm?: string;
+  correctionLatencyMs?: number;
+}
+
+export interface EvidenceMetadata extends EvidenceObservationMetadata {
+  [key: string]: string | number | boolean | null | undefined;
 }
 
 export interface Evidence {
@@ -238,7 +309,48 @@ export interface Evidence {
   notes?: string;
   idempotencyKey?: string;
   createdAt: ISODateTime;
+  /**
+   * The fields below are accepted at the top level as well as in metadata so
+   * adapters can migrate incrementally.  Metadata remains the canonical
+   * persisted extension point for legacy callers.
+   */
+  elicitation?: EvidenceElicitation;
+  supportLevel?: EvidenceSupportLevel;
+  context?: EvidenceContext;
+  selfCorrected?: boolean;
+  errorCategory?: EvidenceErrorCategory;
+  producedForm?: string;
+  targetForm?: string;
+  correctionLatencyMs?: number;
   metadata?: EvidenceMetadata;
+}
+
+export interface FragileFailureSummary {
+  evidenceId: string;
+  type: EvidenceType;
+  createdAt: ISODateTime;
+  result: EvidenceResult;
+  context?: EvidenceContext;
+  errorCategory?: EvidenceErrorCategory;
+  producedForm?: string;
+  targetForm?: string;
+  selfCorrected?: boolean;
+  elicitation?: EvidenceElicitation;
+  supportLevel?: EvidenceSupportLevel;
+  latencyMs?: number;
+}
+
+/**
+ * Evidence-derived item that is known in lighter conditions but unreliable
+ * under load.  This is intentionally a small explanation object, not a
+ * ranking or a manually assignable score.
+ */
+export interface FragileItem {
+  itemId: string;
+  reason: string;
+  latestFailure: FragileFailureSummary;
+  lastSuccessfulContext?: EvidenceContext;
+  recommendedContext: EvidenceContext;
 }
 
 export interface SessionMetrics {
@@ -250,8 +362,21 @@ export interface SessionMetrics {
   newItemsEncountered?: number;
   productiveItemsObserved?: number;
   responseLatencyMs?: number;
+  /** Optional live-coaching signals used only as deterministic observations. */
+  continuousKoreanSeconds?: number;
+  clausesObserved?: number;
+  selfCorrections?: number;
   comprehensionSuccesses?: number;
   comprehensionAttempts?: number;
+  listeningGistAttempts?: number;
+  listeningGistSuccesses?: number;
+  listeningDetailAttempts?: number;
+  listeningDetailSuccesses?: number;
+  listeningReplayCount?: number;
+  listeningRecognizedItems?: number;
+  listeningRepairRequests?: number;
+  shadowingAttempts?: number;
+  shadowingSuccesses?: number;
   weakGrammar?: string[];
   strengths?: string[];
 }
@@ -318,6 +443,11 @@ export interface DerivedSkillRecord {
   score: Score100 | null;
   confidence: UnitInterval;
   evidenceCount: number;
+  /**
+   * Number of session-metric observations that contributed to this specific
+   * skill projection. This is not the learner's total number of sessions.
+   * Kept under its historical name for persisted-data compatibility.
+   */
   sessionCount: number;
   successfulEvidenceCount: number;
   failedEvidenceCount: number;
@@ -519,6 +649,7 @@ export interface LearningSnapshot {
   readinessBreakdown?: ReadinessBreakdown[];
   momentum?: MomentumSummary;
   productiveCounts?: ProductiveCounts;
+  fragileItems?: FragileItem[];
   updatedAt?: ISODateTime;
 }
 
@@ -577,6 +708,7 @@ export interface LearnerSummary {
   dueItems: number;
   dueItemIds: string[];
   productiveCounts: ProductiveCounts;
+  fragileItems?: FragileItem[];
   recentProblems: string[];
   recentWins: string[];
   momentum: MomentumSummary;

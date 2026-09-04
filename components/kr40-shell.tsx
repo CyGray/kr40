@@ -129,7 +129,7 @@ export function Kr40Shell({
         </header>
 
         <main id="main-content" className="kr40-main">
-          {activeView === "home" ? <Kr40Home snapshot={snapshot} status={status} controller={controller} /> : null}
+          {activeView === "home" ? <Kr40Home snapshot={snapshot} status={status} controller={controller} data={data} /> : null}
           {activeView === "today" ? <Kr40Today snapshot={snapshot} status={status} controller={controller} data={data} /> : null}
           {activeView === "learn" ? <Kr40Learn snapshot={snapshot} status={status} controller={controller} data={data} /> : null}
           {activeView === "speak" ? <Kr40Speak snapshot={snapshot} status={status} controller={controller} data={data} /> : null}

@@ -5,6 +5,7 @@ import Link from "next/link";
 
 import { Icon } from "@/components/kr40-icons";
 import { Kr40StatusBanner } from "@/components/kr40-status";
+import { ActiveSessionRibbon, FragileItemsSummary, ScenarioBundleList } from "@/components/kr40-coaching-modes";
 import {
   STRAND_LABELS,
   STRAND_NOTES,
@@ -90,9 +91,23 @@ export function Kr40Today({
     }
   }
 
+  async function startCoachingSession() {
+    if (!canLog || controller?.isPending?.("coaching-session-start")) return;
+    try {
+      await controller?.onStartCoachingSession?.({
+        targetDurationSec: 3_600,
+        mode: "mixed",
+        goals: ["cold retrieval", "free production", "listening", "fluency"],
+      });
+    } catch {
+      // The controller keeps retry-safe state and exposes its safe error.
+    }
+  }
+
   return (
     <div className="kr40-view kr40-today" aria-busy={status === "loading"}>
       <Kr40StatusBanner status={status} controller={controller} />
+      {data?.activeSession ? <ActiveSessionRibbon session={data.activeSession} /> : null}
 
       <header className="view-header">
         <div>
@@ -104,6 +119,20 @@ export function Kr40Today({
           <strong>{status === "loading" ? "—" : totalMinutes}</strong>
           <span>/ {totalTargetMinutes} min</span>
           <small>{snapshot.missionDate ? `${snapshot.missionDate} · Manila` : status === "baseline" ? "No evidence yet" : "logged today"}</small>
+          {controller?.onStartCoachingSession ? (
+            <button
+              className="quiet-button"
+              type="button"
+              disabled={!canLog || controller.isPending?.("coaching-session-start")}
+              onClick={() => void startCoachingSession()}
+            >
+              {controller.isPending?.("coaching-session-start")
+                ? "Starting…"
+                : data?.activeSession
+                  ? "Resume coaching"
+                  : "Start 60m coaching"}
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -232,6 +261,13 @@ export function Kr40Today({
           </div>
         </aside>
       </section>
+
+      {data?.fragileItems || data?.scenarioBundles ? (
+        <section className="today-coaching-signals" aria-label="Adaptive coaching signals">
+          {data.fragileItems ? <FragileItemsSummary items={data.fragileItems} /> : null}
+          {data.scenarioBundles ? <ScenarioBundleList bundles={data.scenarioBundles} /> : null}
+        </section>
+      ) : null}
 
       {controller?.actionError ? <p className="view-action-error" role="alert">{controller.actionError}</p> : null}
       <p className="view-footnote"><Icon name="pulse" size={15} /> Quick logs are controller intents. Connected adapters persist sessions; local preview does not set mastery.</p>

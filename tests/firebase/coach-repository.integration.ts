@@ -261,9 +261,12 @@ test("coach repository exposes joined reads and idempotent observable writes", a
   const multiEvidence = await db.collection(`users/${uid}/evidence`).get();
   assert.equal(multiSummary.data()?.evidenceCount, multiEvidence.size);
   const checkpointAfterMultiReview = await currentCheckpoint.get();
+  // This fixture's event date is intentionally historical relative to the
+  // server clock. Durable evidence still repairs the current derived summary,
+  // but v1 checkpoint policy must never revise a past daily record.
   assert.equal(
     Number(checkpointAfterMultiReview.data()?.revision ?? 0),
-    checkpointRevisionBeforeMultiReview + 1,
+    checkpointRevisionBeforeMultiReview,
   );
 
   const evidenceBeforeBatch = await db.collection(`users/${uid}/evidence`).get();

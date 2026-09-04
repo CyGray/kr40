@@ -208,6 +208,8 @@ function parseSession(data: FirestoreMap, fallbackId: string): LearningSession |
   const type = stringValue(data.type);
   const startedAt = iso(data.timestamp) ?? iso(data.startedAt) ?? iso(data.createdAt);
   const endedAt = iso(data.endedAt);
+  const isCoachingSession = data.coachingSession === true || data.sessionKind === "coaching";
+  if (isCoachingSession && data.status === "active") return null;
   if (!type || !startedAt || !Object.values(SessionType).includes(type as SessionType)) return null;
   const strand = stringValue(data.strand);
   const metrics = {
@@ -223,6 +225,7 @@ function parseSession(data: FirestoreMap, fallbackId: string): LearningSession |
     ...(typeof data.comprehensionAttempts === "number" ? { comprehensionAttempts: data.comprehensionAttempts } : {}),
     ...(Array.isArray(data.weakGrammar) ? { weakGrammar: stringArray(data.weakGrammar) } : {}),
     ...(Array.isArray(data.strengths) ? { strengths: stringArray(data.strengths) } : {}),
+    ...(isRecord(data.strandSeconds) ? { strandSeconds: data.strandSeconds } : {}),
   };
   return {
     id,
@@ -253,6 +256,43 @@ function atOrBefore(value: string, asOf: string): boolean {
   return Date.parse(value) <= asOfMillis(asOf);
 }
 
+function projectSessionStrandMinutes(session: LearningSession): StrandMinutes {
+  const strands = ["input", "study", "output", "fluency"] as const;
+  const durationSec = Math.max(0, numberValue(session.metrics?.durationSec));
+  const metrics = session.metrics as Record<string, unknown> | undefined;
+  const breakdown = isRecord(metrics?.strandSeconds) ? metrics.strandSeconds : undefined;
+  if (!breakdown) {
+    const minutes = { input: 0, study: 0, output: 0, fluency: 0 } as StrandMinutes;
+    const strand = session.strand ?? FourStrand.OUTPUT;
+    minutes[strand] = durationSec > 0 ? Math.max(1, Math.round(durationSec / 60)) : 0;
+    return minutes;
+  }
+  const seconds = Object.fromEntries(
+    strands.map((strand) => [
+      strand,
+      Math.max(0, numberValue(breakdown[strand])),
+    ]),
+  ) as unknown as StrandMinutes;
+  const rawTotal = Object.values(seconds).reduce((sum, value) => sum + value, 0);
+  if (rawTotal > durationSec && rawTotal > 0) {
+    const scale = durationSec / rawTotal;
+    for (const strand of ["input", "study", "output", "fluency"] as const) seconds[strand] *= scale;
+  }
+  const minutes = Object.fromEntries(
+    strands.map((strand) => [strand, Math.floor(seconds[strand] / 60)]),
+  ) as unknown as StrandMinutes;
+  let remainder = Math.max(0, (durationSec > 0 ? Math.max(1, Math.round(durationSec / 60)) : 0) - Object.values(minutes).reduce((sum, value) => sum + value, 0));
+  const preferred = session.strand ?? FourStrand.OUTPUT;
+  const ranked = (["input", "study", "output", "fluency"] as const).slice().sort((left, right) =>
+    (left === preferred ? -1 : right === preferred ? 1 : 0) || (seconds[right] % 60) - (seconds[left] % 60) || left.localeCompare(right));
+  for (const strand of ranked) {
+    if (remainder <= 0) break;
+    minutes[strand] += 1;
+    remainder -= 1;
+  }
+  return minutes;
+}
+
 function dailyLogsFromActivity(
   sessions: readonly LearningSession[],
   evidence: readonly Evidence[],
@@ -265,9 +305,10 @@ function dailyLogsFromActivity(
     const sessionIds = sessions
       .filter((session) => toMissionDate(session.startedAt) === date)
       .map((session) => {
-        const strand = session.strand ?? FourStrand.OUTPUT;
-        const durationSec = session.metrics?.durationSec ?? 0;
-        minutesByStrand[strand] += durationSec > 0 ? Math.max(1, Math.round(durationSec / 60)) : 0;
+        const sessionMinutes = projectSessionStrandMinutes(session);
+        for (const strand of ["input", "study", "output", "fluency"] as const) {
+          minutesByStrand[strand] += sessionMinutes[strand];
+        }
         return session.id;
       })
       .sort();

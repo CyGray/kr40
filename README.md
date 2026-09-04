@@ -343,16 +343,28 @@ Each collection entry is `{ "id": "...", "data": { ... } }`. Default maximums ar
 
 ## MCP tools
 
-**Contract status:** Current mature 18-tool MCP surface after the August 23,
-2026 persistence/coaching-completeness pass. `get_weakest_areas` and singular
-`upsert_language_item` are historical names, not compatibility targets.
+**Contract status:** Current 24-tool MCP surface after the coaching-system
+upgrade. The six live-coaching primitives are preferred for a normal ChatGPT
+session; the original 18 narrow tools remain available for compatibility and
+specialized work. `get_weakest_areas` and singular `upsert_language_item` are
+historical names, not compatibility targets.
 
-`POST /mcp` exposes these 18 narrow tools. Reads are server-scoped and derived; writes are validated, auditable, idempotent, and never direct score setters. `get_due_items` is current-only by contract: omit `asOf`; historical due queues are not accepted. Model-facing readiness and skill values are nullable: unknown values are `null`, never a measured zero.
+`POST /mcp` exposes 24 narrow tools. Reads are server-scoped and derived;
+writes are validated, auditable, idempotent, and never direct score setters.
+`get_due_items` is current-only by contract: omit `asOf`; historical due queues
+are not accepted. Model-facing readiness and skill values are nullable:
+unknown values are `null`, never a measured zero.
 
 | Tool | Use | Boundary |
 | --- | --- | --- |
 | `get_learning_snapshot` | Start/resume coaching with phase, skills, confidence, weakest areas, today, next action, due summary, recent signals, and next boss. | Read-only derived snapshot; no raw Firestore dump. |
 | `get_today_plan` | Select executable Four-Strands work for a mission date. | Read-only deterministic plan; does not complete activities. |
+| `start_coaching_session` | Start or resume one server-timed live coaching session and return its complete coaching packet. | The server owns elapsed time, mission linkage, identity, and source; packet contains only derived/read-only guidance. |
+| `get_active_session` | Recover the one active coaching session and its current packet. | Server-scoped read; no caller-selected session owner. |
+| `record_coaching_turn` | Resolve bounded language references, append several observable turn facts, and rebuild affected projections once. | Canonical item resolution prevents duplicates; no arbitrary write, mastery, readiness, or score input. |
+| `finish_coaching_session` | Atomically end/interrupt a live session, reconcile Four-Strands seconds, record explicit completions and checkpoint continuity, then return the fresh snapshot. | Server duration is authoritative; retries never double minutes, completion facts, or checkpoints. |
+| `get_listening_drill` | Build a mostly evidence-supported, transcript-gated listening activity. | It never returns transcript text before the required attempt; no unknown-language drill is fabricated. |
+| `record_listening_attempt` | Record gist/detail/shadowing observations and reveal transcript only after detail. | Attempts append evidence and bounded session metrics; no caller transcript or score setter. |
 | `record_learning_session` | Record one practice session and observable metrics. | Server owns source/timestamp/identity; cannot set scores. |
 | `record_evidence` | Record one recognition, recall, production, listening, fluency, or repair event. | Evidence-first; item paths and derived scores are not caller-controlled. |
 | `record_evidence_batch` | Commit up to 50 evidence observations atomically. | Whole batch is retry unit; validates item IDs before projection. |
@@ -371,6 +383,45 @@ Each collection entry is `{ "id": "...", "data": { ... } }`. Default maximums ar
 | `record_boss_battle` | Store one canonical Day 1–40 milestone simulation observation. | Canonical assessment shape; idempotent and evidence-derived. |
 
 Write schemas require a bounded `idempotencyKey`; the MCP adapter owns `source: "chatgpt_mcp"` and validates/derives timestamps. Inputs reject UID, path, secret, direct-score, and unknown fields. The server resolves the configured learner from `KR40_USER_UID`.
+
+### Preferred live-coaching loop
+
+```text
+start_coaching_session
+→ use the returned packet (focus, due summary, fragile items, envelope, scenario bundles, plan)
+→ record_coaching_turn for each bounded observed turn
+→ get_listening_drill / record_listening_attempt when input is selected
+→ finish_coaching_session with observed Four-Strands allocation and optional checkpoint
+```
+
+`record_coaching_turn` is the normal coaching write: it resolves Korean,
+English aliases, and normalized grammar forms through the same canonical path
+as search/upsert; adds a compact item only when absent; records the evidence
+batch; and rebuilds projections once. Evidence may include elicitation,
+support level, context/load, self-correction, error category, produced/target
+form, and response/correction latency. These are observations, not scores.
+
+### Coaching data migration and compatibility
+
+No destructive migration or index deployment is required. Legacy evidence and
+sessions remain readable: observation-quality fields, coaching-session fields,
+multi-strand seconds, and fragility summaries are optional on read. Existing
+item IDs, mission history, daily checkpoints, and finalized checkpoints remain
+unchanged. Current projections deterministically incorporate the new fields
+when present; unchanged inputs do not revise a checkpoint.
+
+New server-owned records are `state/coachingPreference` (learner Korean
+exposure preference) and `coachingDrills/{drillId}` (opaque listening state,
+including the gated transcript). They are not browser-writable and are not
+added to the version-1 export allow-list because they are operational state,
+not canonical evidence/history. The only added checkpoint query filters one
+collection on `category`; Firestore's automatic single-field index is enough,
+so `firestore.indexes.json` remains unchanged.
+
+This deployment deliberately reports `external_tts_required` until a Korean
+TTS/audio provider is configured. The drill architecture stores/gates the
+script server-side and does not fall back to showing it to ChatGPT or the PWA
+before gist and detail attempts.
 
 `get_learning_snapshot` carries both the immutable planned calendar milestone and the actual active-study-day ordinal. A completed baseline is explicit Day 0; skipped dates create no catch-up debt; the conference countdown remains calendar-correct. Use the [coaching protocol](./docs/KR40_COACHING_PROTOCOL.md) for the required catalog → evidence → micro-session → checkpoint workflow and the opt-in Burst 4 continuity bootstrap.
 
@@ -393,8 +444,9 @@ not automatically make a newly added tool selectable in existing chats.
   workspace-approved action snapshot.
 
 After the refresh, start a new chat, add KR40, and check that discovery lists
-18 actions including `upsert_language_items`, `save_learning_note`, and
-`complete_daily_activity`. See OpenAI's [custom MCP app update guidance](https://help.openai.com/en/articles/12584461-developer-mode-and-full-mcp-connectors-in-chatgpt).
+24 actions including `start_coaching_session`, `record_coaching_turn`,
+`finish_coaching_session`, `get_listening_drill`, and
+`record_listening_attempt`. See OpenAI's [custom MCP app update guidance](https://help.openai.com/en/articles/12584461-developer-mode-and-full-mcp-connectors-in-chatgpt).
 
 ## Offline and cache behavior
 

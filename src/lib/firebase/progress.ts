@@ -19,7 +19,7 @@ function iso(value: unknown): string | undefined {
 
 export function progressFromFirestore(value: Record<string, unknown> | undefined, itemId: string): FirestoreProgress {
   const progress: FirestoreProgress = { ...(value ?? {}), itemId };
-  for (const key of ["createdAt", "updatedAt", "dueAt", "lastEvidenceAt"] as const) {
+  for (const key of ["createdAt", "updatedAt", "dueAt", "lastEvidenceAt", "lastSuccessfulAt", "lastFailureAt"] as const) {
     const parsed = iso(progress[key]);
     if (parsed) progress[key] = parsed;
     else delete progress[key];
@@ -29,8 +29,12 @@ export function progressFromFirestore(value: Record<string, unknown> | undefined
 
 export function progressToFirestore(progress: ItemProgress): Record<string, unknown> {
   const result: Record<string, unknown> = { ...progress };
-  for (const key of ["createdAt", "updatedAt", "dueAt", "lastEvidenceAt"] as const) {
-    if (result[key] === undefined) delete result[key];
+  // Firestore rejects undefined properties. New quality/context fields are
+  // deliberately optional so legacy rows remain readable; strip every absent
+  // top-level field rather than relying on each caller to know the evolving
+  // ItemProgress shape.
+  for (const [key, value] of Object.entries(result)) {
+    if (value === undefined) delete result[key];
   }
   return result;
 }

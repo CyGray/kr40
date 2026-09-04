@@ -730,12 +730,30 @@ Keep tool semantics narrow and domain-specific.
 
 # 20. Core MCP Read Tools
 
-**Contract status:** Current mature 18-tool MCP contract after the August 23,
-2026 persistence/coaching-completeness pass. Earlier revisions named
-`get_weakest_areas` and singular `upsert_language_item`; those names are
-historical, not compatibility targets.
+**Contract status:** Current 24-tool MCP contract after the live
+coaching-system upgrade. Six compact lifecycle primitives are the preferred
+path for a normal ChatGPT session; the mature 18-tool surface remains for
+compatibility and specialized work. Earlier revisions named `get_weakest_areas`
+and singular `upsert_language_item`; those names are historical, not
+compatibility targets.
 
-Current mature read surface (9):
+Preferred live-coaching surface (6):
+
+```text
+start_coaching_session
+get_active_session
+record_coaching_turn
+finish_coaching_session
+get_listening_drill
+record_listening_attempt
+```
+
+This is intentionally not a second scoring system. The start packet is a
+derived read model; a coaching turn records bounded observable evidence; and
+finish records server-timed, multi-strand session facts plus optional
+continuity. None accepts mastery, readiness, due state, or skill scores.
+
+Current read surface (11):
 
 ```text
 get_learning_snapshot
@@ -747,6 +765,8 @@ search_language_items
 get_recent_sessions
 get_milestone_progress
 get_conference_context
+get_active_session
+get_listening_drill
 ```
 
 `get_weakest_areas` is intentionally deprecated/removed. `get_learning_snapshot`
@@ -808,7 +828,7 @@ Interpret every score alongside confidence. An unmeasured skill remains
 
 # 21. Core MCP Write / Evidence Tools
 
-Current mature write/evidence surface (9):
+Current write/evidence surface (13):
 
 ```text
 record_learning_session
@@ -820,6 +840,10 @@ record_boss_battle
 upsert_language_items
 complete_daily_activity
 save_learning_note
+start_coaching_session
+record_coaching_turn
+finish_coaching_session
+record_listening_attempt
 ```
 
 `upsert_language_items` supersedes singular `upsert_language_item`. Its bounded,
@@ -830,6 +854,16 @@ mission-language items.
 observable events. It validates all item IDs first, commits the bounded batch
 atomically, and rebuilds projections once. It preserves—rather than weakens—the
 append-first evidence architecture.
+
+For live coaching, prefer `record_coaching_turn` over an explicit
+search → upsert → evidence-batch chain. It uses the same bounded canonical
+resolver as `search_language_items` and `upsert_language_items`: Korean exact
+forms, English aliases, existing aliases, and normalized grammar forms resolve
+to one existing item; only a genuinely absent, compact mission item is created.
+It records elicitation (`free` through `immediate_repeat`), support level,
+context/load, self-correction, uncertainty/error category, forms, and latency
+as facts. Shared domain logic—not MCP—weights those facts for progress and
+automaticity.
 
 Avoid tools like:
 
@@ -858,20 +892,23 @@ Idempotency is important because tool/network retries can duplicate writes.
 
 AI writes should be auditable.
 
-Preferred ChatGPT MCP loop:
+Preferred live ChatGPT MCP loop:
 
 ```text
-get_learning_snapshot
-→ inspect activeCheckpoint / nextResumableAction
-→ get_due_items and/or search_language_items
-→ upsert_language_items only when mission language is genuinely missing
-→ record encounter / recognition / recall / production evidence by item ID
-→ use record_evidence_batch when one turn yields several observations
-→ finalize known micro-session duration using record_learning_session
-→ complete_daily_activity only when completion is known independently of duration
-→ save_learning_note for bounded checkpoint/coaching state when interrupted
-→ get_learning_snapshot again when useful
+start_coaching_session
+→ use the packet's focus, next action, due summary, fragile items, envelope, scenarios, and pacing plan
+→ record_coaching_turn for each bounded observed coaching turn
+→ get_listening_drill → gist attempt → optional replay → detail attempt → optional shadowing
+→ finish_coaching_session with observed multi-strand seconds and optional final checkpoint
 ```
+
+The lifecycle server owns start/finish time. It reconciles incomplete valid
+strand allocation to the natural session strand, rejects allocation beyond the
+authoritative elapsed duration, and makes duration/completion/checkpoint writes
+idempotent. A newer active checkpoint supersedes the older active checkpoint
+for its coaching track while retaining history. Legacy micro-bursts may still
+use `record_learning_session`, `record_evidence_batch`,
+`complete_daily_activity`, and `save_learning_note`.
 
 Evidence remains append-first. Notes and activity completion never set mastery,
 readiness, skill scores, due state, or item progress directly. No arbitrary

@@ -11,6 +11,7 @@ import {
 import {
   adaptLearningSnapshot,
   type AssessmentIntent,
+  type CoachingSessionIntent,
   type ConferenceDraft,
   type EvidenceIntent,
   type Kr40AssessmentView,
@@ -30,11 +31,13 @@ import { Kr40LoginScreen } from "@/components/kr40-login-screen";
 import { Kr40Shell } from "@/components/kr40-shell";
 import {
   createPwaIdempotencyKey,
+  fetchPwaActiveCoachingSession,
   fetchLearnerWorkspace,
   recordBossBattle,
   recordConversationAssessment,
   recordEvidence,
   recordLearningSession,
+  startPwaCoachingSession,
   recordReviewResults,
   saveConferenceContext,
   type PwaLearnerWorkspace,
@@ -59,6 +62,7 @@ import {
   type StrandKey,
 } from "@/src/domain/types";
 import { emptyItemProgress } from "@/src/domain/mastery";
+import { coachingReadModelsFromUnknown } from "@/src/domain/coaching-modes";
 
 type LiveState = {
   ownerUid: string | null;
@@ -402,6 +406,18 @@ function sessionMetrics(value: Record<string, unknown>, durationSec: number): No
     "responseLatencyMs",
     "comprehensionSuccesses",
     "comprehensionAttempts",
+    "continuousKoreanSeconds",
+    "clausesObserved",
+    "selfCorrections",
+    "listeningGistAttempts",
+    "listeningGistSuccesses",
+    "listeningDetailAttempts",
+    "listeningDetailSuccesses",
+    "listeningReplayCount",
+    "listeningRecognizedItems",
+    "listeningRepairRequests",
+    "shadowingAttempts",
+    "shadowingSuccesses",
   ] as const) {
     if (typeof value[key] === "number" && Number.isFinite(value[key])) metrics[key] = value[key] as never;
   }
@@ -410,7 +426,11 @@ function sessionMetrics(value: Record<string, unknown>, durationSec: number): No
   return metrics;
 }
 
-function workspaceData(workspace: PwaLearnerWorkspace, ownerUid: string): Kr40ViewData {
+function workspaceData(
+  workspace: PwaLearnerWorkspace,
+  ownerUid: string,
+  liveCoaching?: Record<string, unknown>,
+): Kr40ViewData {
   const items: LearningItem[] = [];
   const itemProgress: Record<string, ItemProgress> = {};
   for (const entry of workspace.items) {
@@ -524,6 +544,19 @@ function workspaceData(workspace: PwaLearnerWorkspace, ownerUid: string): Kr40Vi
 
   const executionPlans = executionPlansFromSnapshot(workspace.snapshot);
   const history = historyFromWorkspace(workspace);
+  const live = recordValue(liveCoaching);
+  const packet = recordValue(live.packet);
+  const session = recordValue(live.session);
+  const coachingReadModels = coachingReadModelsFromUnknown({
+    ...workspace,
+    ...packet,
+    activeSession: Object.keys(session).length
+      ? { ...session, ...(typeof packet.focus === "string" ? { focus: packet.focus } : {}) }
+      : null,
+    sessionStrandBreakdowns: workspace.sessions
+      .filter((candidate) => candidate.strandSeconds !== undefined)
+      .map((candidate) => ({ sessionId: candidate.id, strandSeconds: candidate.strandSeconds })),
+  });
   return {
     ownerUid,
     items,
@@ -534,6 +567,7 @@ function workspaceData(workspace: PwaLearnerWorkspace, ownerUid: string): Kr40Vi
     conferenceDraft,
     ...(Object.keys(executionPlans).length ? { executionPlans } : {}),
     ...(history.length ? { history } : {}),
+    ...coachingReadModels,
   };
 }
 
@@ -627,14 +661,23 @@ function LiveShell({ initialView }: { initialView?: Parameters<typeof Kr40Shell>
           if (cancelled) return;
           bootstrapUid.current = uid;
         }
-        const workspace = await fetchLearnerWorkspace();
+        const [workspace, active] = await Promise.all([
+          fetchLearnerWorkspace(),
+          fetchPwaActiveCoachingSession().catch(() => ({ session: null, packet: null })),
+        ]);
         if (cancelled) return;
         const snapshot = adaptLearningSnapshot(snapshotToDomain(workspace.snapshot), {
           date: workspace.date,
           planActivities: planActivitiesFromSnapshot(workspace.snapshot),
           completedBossBattleTypes: completedBossBattleTypes(workspace),
         });
-        setState({ ownerUid, snapshot, status: snapshot.hasEvidence ? "ready" : "baseline", error: null, data: workspaceData(workspace, ownerUid) });
+        setState({
+          ownerUid,
+          snapshot,
+          status: snapshot.hasEvidence ? "ready" : "baseline",
+          error: null,
+          data: workspaceData(workspace, ownerUid, active),
+        });
       } catch (error) {
         if (cancelled) return;
         const offline = typeof navigator !== "undefined" && navigator.onLine === false;
@@ -696,6 +739,17 @@ function LiveShell({ initialView }: { initialView?: Parameters<typeof Kr40Shell>
       ...(intent.strengths?.length ? { strengths: intent.strengths } : {}),
       ...(intent.scenarioId ? { scenario: intent.scenarioId } : {}),
       ...(intent.notes ? { notes: intent.notes } : {}),
+    }),
+  ), [runAction]);
+
+  const onStartCoachingSession = useCallback((intent: CoachingSessionIntent) => runAction(
+    "coaching-session-start",
+    (idempotencyKey) => startPwaCoachingSession({
+      idempotencyKey,
+      targetDurationSec: Math.min(14_400, Math.max(60, Math.round(intent.targetDurationSec ?? 3_600))),
+      mode: intent.mode ?? "mixed",
+      ...(intent.scenario ? { scenario: intent.scenario } : {}),
+      ...(intent.goals?.length ? { goals: intent.goals.slice(0, 8) } : {}),
     }),
   ), [runAction]);
 
@@ -771,6 +825,7 @@ function LiveShell({ initialView }: { initialView?: Parameters<typeof Kr40Shell>
   const controller = useMemo<Kr40Controller>(() => ({
     onLogMinutes,
     onRecordSession,
+    onStartCoachingSession,
     onAssessScenario: onRealAssessment,
     onRecordBossBattle: onRealBossBattle,
     onRecordReview,
@@ -780,7 +835,7 @@ function LiveShell({ initialView }: { initialView?: Parameters<typeof Kr40Shell>
     isPending: (key) => pending.current.has(key),
     actionError,
     lastAction,
-  }), [actionError, lastAction, onLogMinutes, onRecordEvidence, onRealAssessment, onRealBossBattle, onRecordReview, onRecordSession, onSaveConferenceDraft]);
+  }), [actionError, lastAction, onLogMinutes, onRecordEvidence, onRealAssessment, onRealBossBattle, onRecordReview, onRecordSession, onSaveConferenceDraft, onStartCoachingSession]);
 
   const [previewBaseline, setPreviewBaseline] = useState(false);
   const signedOut = !authLoading && (authStatus !== "authenticated" || !configured || !uid);

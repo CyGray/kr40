@@ -1,6 +1,14 @@
 import { z } from "zod";
 
-import { evidenceResultForType } from "../domain/mastery";
+import { evidenceOutcomeFor } from "../domain/mastery";
+import {
+  finishCoachingSessionSchema,
+  getActiveSessionSchema,
+  getListeningDrillSchema,
+  recordCoachingTurnSchema,
+  recordListeningAttemptSchema,
+  startCoachingSessionSchema,
+} from "../mcp/schemas";
 
 const DATE_KEY = z
   .string()
@@ -93,13 +101,36 @@ const pwaEvidenceFields = z
     latencyMs: z.number().int().min(0).max(600_000).optional(),
     sessionId: DOCUMENT_ID.optional(),
     notes: z.string().max(2_000).optional(),
+    elicitation: z.enum(["free", "semantic_prompt", "translation_prompt", "partial_hint", "after_correction", "immediate_repeat"]).optional(),
+    supportLevel: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]).optional(),
+    context: z.enum(["isolated", "controlled_sentence", "conversation", "free_narration", "fast_narration"]).optional(),
+    selfCorrected: z.boolean().optional(),
+    errorCategory: z.enum(["grammar", "morphology", "particle", "vocabulary_gap", "register", "tense", "retrieval", "stt_uncertain", "pronunciation_uncertain"]).optional(),
+    producedForm: z.string().trim().min(1).max(500).optional(),
+    targetForm: z.string().trim().min(1).max(500).optional(),
+    correctionLatencyMs: z.number().int().min(0).max(600_000).optional(),
   })
   .strict();
 
-export const pwaEvidenceSchema = pwaEvidenceFields.refine(
-  (input) => input.result === undefined || input.result === evidenceResultForType(input.type),
-  { message: "result must match evidence type", path: ["result"] },
-);
+export const pwaEvidenceSchema = pwaEvidenceFields.superRefine((input, context) => {
+  const expected = evidenceOutcomeFor({
+    id: "schema-validation",
+    type: input.type,
+    source: "pwa",
+    createdAt: "1970-01-01T00:00:00.000Z",
+    ...(input.result ? { result: input.result } : {}),
+    ...(input.errorCategory ? { errorCategory: input.errorCategory } : {}),
+  });
+  if (input.result !== undefined && input.result !== expected) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["result"], message: "result must match the observed evidence outcome" });
+  }
+  if (input.errorCategory && input.type !== "production_error") {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["errorCategory"], message: "errorCategory only applies to production_error" });
+  }
+  if (input.correctionLatencyMs !== undefined && input.selfCorrected !== true) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["correctionLatencyMs"], message: "correctionLatencyMs requires selfCorrected" });
+  }
+});
 
 const pwaReviewObservationSchema = z
   .object({
@@ -268,6 +299,22 @@ export const pwaConferenceContextSchema = z
 export const pwaWorkspaceQuerySchema = pwaSnapshotQuerySchema;
 export const pwaExportQuerySchema = z.object({}).strict();
 
+// These schemas intentionally match the compact domain MCP surface. The PWA
+// still omits source/timestamp and reaches server-only Firebase code through
+// authenticated routes below.
+export const pwaStartCoachingSessionSchema = startCoachingSessionSchema;
+export const pwaGetActiveSessionSchema = getActiveSessionSchema;
+export const pwaRecordCoachingTurnSchema = recordCoachingTurnSchema;
+export const pwaFinishCoachingSessionSchema = finishCoachingSessionSchema;
+export const pwaGetListeningDrillSchema = getListeningDrillSchema;
+export const pwaRecordListeningAttemptSchema = recordListeningAttemptSchema;
+export const pwaKoreanExposureSchema = z.object({
+  idempotencyKey: DOCUMENT_ID,
+  koreanExposure: z.union([
+    z.literal(10), z.literal(20), z.literal(35), z.literal(50), z.literal(75), z.literal("korean-first"),
+  ]),
+}).strict();
+
 export type PwaSnapshotQuery = z.infer<typeof pwaSnapshotQuerySchema>;
 export type PwaLearningSessionInput = z.infer<typeof pwaLearningSessionSchema>;
 export type PwaEvidenceInput = z.infer<typeof pwaEvidenceSchema>;
@@ -277,3 +324,9 @@ export type PwaBossBattleInput = z.infer<typeof pwaBossBattleSchema>;
 export type PwaConferenceContextInput = z.infer<typeof pwaConferenceContextSchema>;
 export type PwaWorkspaceQuery = z.infer<typeof pwaWorkspaceQuerySchema>;
 export type PwaExportQuery = z.infer<typeof pwaExportQuerySchema>;
+export type PwaStartCoachingSessionInput = z.input<typeof pwaStartCoachingSessionSchema>;
+export type PwaRecordCoachingTurnInput = z.input<typeof pwaRecordCoachingTurnSchema>;
+export type PwaFinishCoachingSessionInput = z.input<typeof pwaFinishCoachingSessionSchema>;
+export type PwaGetListeningDrillInput = z.input<typeof pwaGetListeningDrillSchema>;
+export type PwaRecordListeningAttemptInput = z.input<typeof pwaRecordListeningAttemptSchema>;
+export type PwaKoreanExposureInput = z.infer<typeof pwaKoreanExposureSchema>;

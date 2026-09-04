@@ -208,6 +208,16 @@ test("Today exposes full and minimum execution modes without changing evidence s
   assert.match(html, /Due because evidence says so/);
 });
 
+test("Today offers a server-timed coaching start only through the connected controller", () => {
+  const html = render(createElement(Kr40Today, {
+    snapshot: baseline,
+    status: "baseline",
+    controller: { onStartCoachingSession: async () => undefined },
+  }));
+  assert.match(html, /Start 60m coaching/);
+  assert.doesNotMatch(html, /Set mastery|Set readiness/);
+});
+
 test("Learn exposes local search and productive-gap review lens", () => {
   const item: LearningItem = {
     id: "gap-item",

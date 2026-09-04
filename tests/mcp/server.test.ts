@@ -27,6 +27,7 @@ test("MCP registry exposes the complete KR40 coaching persistence surface", asyn
       "get_recent_sessions",
       "get_milestone_progress",
       "get_conference_context",
+      "get_active_session",
       "record_learning_session",
       "record_evidence",
       "record_evidence_batch",
@@ -36,6 +37,11 @@ test("MCP registry exposes the complete KR40 coaching persistence surface", asyn
       "upsert_language_items",
       "complete_daily_activity",
       "save_learning_note",
+      "start_coaching_session",
+      "record_coaching_turn",
+      "finish_coaching_session",
+      "get_listening_drill",
+      "record_listening_attempt",
     ];
 
     assert.deepEqual([...names].sort(), [...expectedNames].sort());
@@ -63,6 +69,21 @@ test("MCP registry exposes the complete KR40 coaching persistence surface", asyn
       assert.equal(tool.inputSchema.type, "object");
       assert.equal(tool.inputSchema.additionalProperties, false);
       assert.ok((tool.description?.length ?? 0) > 0);
+    }
+
+    for (const name of [
+      "start_coaching_session",
+      "get_active_session",
+      "record_coaching_turn",
+      "finish_coaching_session",
+      "get_listening_drill",
+      "record_listening_attempt",
+    ]) {
+      const tool = tools.find((entry) => entry.name === name);
+      assert.ok(tool, `${name} must be registered`);
+      assert.equal(tool.inputSchema.type, "object");
+      assert.equal(tool.inputSchema.additionalProperties, false);
+      assert.ok((tool.description?.length ?? 0) > 80);
     }
 
     for (const name of ["record_conversation_assessment", "record_boss_battle"]) {

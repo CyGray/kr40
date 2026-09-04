@@ -16,6 +16,7 @@ import {
 import { CANONICAL_MILESTONES } from "@/app/lib/kr40-baseline";
 import { Icon } from "@/components/kr40-icons";
 import { Kr40StatusBanner } from "@/components/kr40-status";
+import { ActiveSessionRibbon } from "@/components/kr40-coaching-modes";
 import {
   FourStrand,
   Skill,
@@ -368,6 +369,7 @@ export function Kr40Progress({
   return (
     <div className="kr40-view kr40-progress" aria-busy={status === "loading"}>
       <Kr40StatusBanner status={status} controller={controller} />
+      {data?.activeSession ? <ActiveSessionRibbon session={data.activeSession} /> : null}
       <header className="view-header">
         <div>
           <p className="eyebrow">Evidence ledger · confidence visible</p>
@@ -475,13 +477,22 @@ export function Kr40Progress({
         </div>
         <div className="history-grid">
           <div className="session-history">
-            {sessions.length ? sessions.slice(0, 8).map((session) => (
-              <article className="history-row" key={session.id}>
-                <span className="history-dot" aria-hidden="true" />
-                <div><strong>{session.type}</strong><small>{session.startedAt.slice(0, 10)} · {session.metrics?.durationSec ?? 0}s · {session.metrics?.koreanRatio !== undefined ? `${Math.round(session.metrics.koreanRatio * 100)}% Korean` : "ratio not recorded"}</small></div>
-                <span className="history-status">observed</span>
-              </article>
-            )) : (
+            {sessions.length ? sessions.slice(0, 8).map((session) => {
+              const breakdown = data?.sessionStrandBreakdowns?.find((entry) => entry.sessionId === session.id);
+              const breakdownText = breakdown
+                ? Object.entries(breakdown.strandSeconds)
+                  .filter(([, seconds]) => typeof seconds === "number" && seconds > 0)
+                  .map(([strand, seconds]) => `${STRAND_LABELS[strand as StrandKey] ?? strand} ${Math.round((seconds as number) / 60)}m`)
+                  .join(" · ")
+                : session.strand ? STRAND_LABELS[session.strand] : "strand not recorded";
+              return (
+                <article className="history-row" key={session.id}>
+                  <span className="history-dot" aria-hidden="true" />
+                  <div><strong>{session.type}</strong><small>{session.startedAt.slice(0, 10)} · {session.metrics?.durationSec ?? 0}s · {breakdownText} · {session.metrics?.koreanRatio !== undefined ? `${Math.round(session.metrics.koreanRatio * 100)}% Korean` : "ratio not recorded"}</small></div>
+                  <span className="history-status">observed</span>
+                </article>
+              );
+            }) : (
               <div className="empty-ledger empty-ledger-tall"><span className="empty-ledger-mark"><Icon name="pulse" size={18} /></span><div><strong>No session history yet</strong><p>Complete one Four-Strands or conversation session. Duration, Korean ratio, repairs, and escapes can arrive through the projection.</p></div></div>
             )}
           </div>

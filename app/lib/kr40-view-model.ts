@@ -20,6 +20,18 @@ import {
   type BossBattle,
   type Kr40Snapshot,
 } from "@/app/lib/kr40-baseline";
+import type {
+  ActiveCoachingSessionView,
+  CoachingEnvelope,
+  CoachingCheckpointView,
+  CoachingSessionStrandBreakdown,
+  FluencySprint,
+  FluencySprintMetrics,
+  FragileItemView,
+  ListeningDrill,
+  ListeningAttemptMetrics,
+  ScenarioBundle,
+} from "@/src/domain/coaching-modes";
 
 /**
  * UI data status. These states describe what the interface can honestly show;
@@ -69,6 +81,14 @@ export interface SessionIntent {
   weakGrammar?: string[];
   strengths?: string[];
   notes?: string;
+}
+
+/** Starts/resumes only a server-timed coaching lifecycle; no duration is set here. */
+export interface CoachingSessionIntent {
+  targetDurationSec?: number;
+  mode?: "conversation" | "fluency" | "listening" | "review" | "mixed";
+  scenario?: string;
+  goals?: string[];
 }
 
 export interface AssessmentIntent {
@@ -148,6 +168,7 @@ export interface Kr40Controller {
   onRecordReview?: (intent: ReviewIntent) => void | Promise<void>;
   onRecordEvidence?: (intent: EvidenceIntent) => void | Promise<void>;
   onRecordSession?: (intent: SessionIntent) => void | Promise<void>;
+  onStartCoachingSession?: (intent: CoachingSessionIntent) => void | Promise<void>;
   onAssessScenario?: (intent: AssessmentIntent) => void | Promise<void>;
   onRecordBossBattle?: (intent: AssessmentIntent) => void | Promise<void>;
   onSaveConferenceDraft?: (draft: ConferenceDraft) => void | Promise<void>;
@@ -169,6 +190,19 @@ export interface Kr40ViewData {
   conferenceDraft?: ConferenceDraft;
   executionPlans?: Partial<Record<ExecutionMode, Kr40ExecutionPlanView>>;
   history?: Kr40HistoryPoint[];
+  /** Optional derived read models supplied by the coaching-session adapter. */
+  coachingEnvelope?: CoachingEnvelope;
+  fragileItems?: FragileItemView[];
+  scenarioBundles?: ScenarioBundle[];
+  fluencySprint?: FluencySprint;
+  fluencyMetrics?: FluencySprintMetrics;
+  listeningDrills?: ListeningDrill[];
+  listeningAttempts?: ListeningAttemptMetrics[];
+  activeSession?: ActiveCoachingSessionView | null;
+  sessionStrandBreakdowns?: CoachingSessionStrandBreakdown[];
+  /** UI-only preference; persistence belongs to the authenticated adapter. */
+  koreanExposurePreference?: string | number;
+  activeCheckpoint?: CoachingCheckpointView | null;
 }
 
 export interface Kr40ViewProps {

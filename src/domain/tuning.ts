@@ -1,4 +1,4 @@
-import type { EvidenceType, SkillKey } from "./types";
+import type { EvidenceContext, EvidenceElicitation, EvidenceType, SkillKey } from "./types";
 
 /**
  * Small, reviewable knobs for deterministic adaptation. Keep formulas in the
@@ -77,3 +77,58 @@ export const MASTERY_EVIDENCE_DELTAS: Readonly<Record<EvidenceType, MasteryEvide
   repair_success: { receptive: 0.01, productive: 0.05, automaticity: 0.03 },
   repair_failure: { receptive: 0, productive: -0.04, automaticity: -0.03 },
 };
+
+/**
+ * Deterministic evidence-quality knobs.  These values describe the strength
+ * of an observed attempt; they are deliberately kept outside MCP/adapters so
+ * callers can never turn them into direct mastery setters.
+ */
+export const EVIDENCE_QUALITY_TUNING = {
+  elicitationMultiplier: {
+    free: 1,
+    semantic_prompt: 0.8,
+    translation_prompt: 0.65,
+    partial_hint: 0.45,
+    after_correction: 0.35,
+    immediate_repeat: 0.2,
+  } satisfies Record<EvidenceElicitation, number>,
+  supportMultiplier: {
+    0: 1,
+    1: 0.8,
+    2: 0.55,
+    3: 0.3,
+  } satisfies Record<0 | 1 | 2 | 3, number>,
+  /** A speech repair is evidence of useful recovery, but not cold production. */
+  selfCorrectionMultiplier: 0.6,
+  selfCorrectionAutomaticityMultiplier: 0.7,
+  /** Unclear speech recognition is retained but cannot count as a confirmed error. */
+  uncertainErrorMultiplier: 0.2,
+  partialResultMultiplier: 0.5,
+  /** Context load multiplier for automaticity deltas. */
+  contextAutomaticityMultiplier: {
+    isolated: 0.25,
+    controlled_sentence: 0.45,
+    conversation: 0.75,
+    free_narration: 1,
+    fast_narration: 1,
+  } satisfies Record<EvidenceContext, number>,
+  /** Latency is only applied when the observation actually includes latency. */
+  latency: {
+    fastMs: 700,
+    comfortableMs: 1_500,
+    slowMs: 3_000,
+    ceilingMs: 5_000,
+    fastMultiplier: 1,
+    comfortableMultiplier: 0.8,
+    slowMultiplier: 0.55,
+    ceilingMultiplier: 0.25,
+  },
+  /** Minimum signal needed before an item is considered known-but-fragile. */
+  fragile: {
+    productiveMastery: 0.25,
+    automaticity: 0.45,
+    minimumSuccesses: 1,
+    repeatedFailureCount: 2,
+    maxItems: 20,
+  },
+} as const;

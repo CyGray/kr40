@@ -19,6 +19,12 @@ import {
   upsertLanguageItemsSchema,
   completeDailyActivitySchema,
   saveLearningNoteToolSchema,
+  startCoachingSessionSchema,
+  getActiveSessionSchema,
+  recordCoachingTurnSchema,
+  finishCoachingSessionSchema,
+  getListeningDrillSchema,
+  recordListeningAttemptToolSchema,
 } from "./schemas";
 import {
   runGetConferenceContext,
@@ -39,6 +45,12 @@ import {
   runUpsertLanguageItems,
   runCompleteDailyActivity,
   runSaveLearningNote,
+  runStartCoachingSession,
+  runGetActiveSession,
+  runRecordCoachingTurn,
+  runFinishCoachingSession,
+  runGetListeningDrill,
+  runRecordListeningAttempt,
 } from "./tools";
 
 export function registerMcpTools(server: McpServer): void {
@@ -56,6 +68,72 @@ export function registerMcpTools(server: McpServer): void {
       },
     },
     (args) => runGetLearningSnapshot(args),
+  );
+
+  server.registerTool(
+    "start_coaching_session",
+    {
+      title: "Start or resume a KR40 live coaching session",
+      description: "Preferred live-coaching entry point. Starts or safely resumes one server-timed session and returns an evidence-derived coaching packet: mission day, phase, due/fragile summary, Korean exposure envelope, scenario bundles, adaptive plan, conference priorities, and next action. It never accepts a UID, duration elapsed, mastery, readiness, or score.",
+      inputSchema: startCoachingSessionSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (args) => runStartCoachingSession(args),
+  );
+
+  server.registerTool(
+    "get_active_session",
+    {
+      title: "Get KR40 active coaching session",
+      description: "Read the user-scoped active server-timed coaching session and refreshed coaching packet. Returns null when no session is active; never reads arbitrary session paths or mutates derived state.",
+      inputSchema: getActiveSessionSchema,
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (args) => runGetActiveSession(args),
+  );
+
+  server.registerTool(
+    "record_coaching_turn",
+    {
+      title: "Record one KR40 coaching turn",
+      description: "Preferred live-coaching write. Resolve bounded canonical language identity, create only a genuinely absent compact mission item, append one or more observable evidence events, and rebuild affected projections once. Record elicitation, support, context, repair, and uncertainty—not mastery/readiness/skill scores or Firestore paths. Retry with the same key and turn is safe.",
+      inputSchema: recordCoachingTurnSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (args) => runRecordCoachingTurn(args),
+  );
+
+  server.registerTool(
+    "finish_coaching_session",
+    {
+      title: "Finish a KR40 live coaching session",
+      description: "Preferred live-coaching exit. Uses server-authoritative elapsed time, validates a multi-strand breakdown, atomically finalizes the session plus completion/checkpoint facts, rebuilds projections, and returns the exact resumable action. It never trusts caller duration or accepts direct mastery/readiness/score updates.",
+      inputSchema: finishCoachingSessionSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (args) => runFinishCoachingSession(args),
+  );
+
+  server.registerTool(
+    "get_listening_drill",
+    {
+      title: "Get a transcript-gated KR40 listening drill",
+      description: "Build or resume a bounded mostly-known listening drill using known/fragile mission language. The response deliberately excludes the transcript until gist and detail attempts have been recorded. This deployment returns a TTS-provider requirement when no Korean audio provider is configured.",
+      inputSchema: getListeningDrillSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (args) => runGetListeningDrill(args),
+  );
+
+  server.registerTool(
+    "record_listening_attempt",
+    {
+      title: "Record a KR40 listening attempt",
+      description: "Record first-listen gist, detail/replay, or post-detail shadowing observations. Phase order is server-gated; comprehension, repair, recognition, and uncertainty become evidence only where observable. The transcript is revealed only after a detail attempt, and retries are idempotent.",
+      inputSchema: recordListeningAttemptToolSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (args) => runRecordListeningAttempt(args),
   );
 
   server.registerTool(

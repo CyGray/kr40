@@ -2,9 +2,10 @@ import Link from "next/link";
 import type { CSSProperties } from "react";
 
 import type { Kr40Snapshot } from "@/app/lib/kr40-baseline";
-import type { Kr40Controller, Kr40DataStatus } from "@/app/lib/kr40-view-model";
+import type { Kr40Controller, Kr40DataStatus, Kr40ViewData } from "@/app/lib/kr40-view-model";
 import { Icon, type IconName } from "@/components/kr40-icons";
 import { Kr40StatusBanner } from "@/components/kr40-status";
+import { ActiveSessionRibbon, FragileItemsSummary, KoreanExposureSetting } from "@/components/kr40-coaching-modes";
 import { MISSION_START_DATE } from "@/src/domain/constants";
 
 const MISSION_PHASES = [
@@ -96,10 +97,12 @@ export function Kr40Home({
   snapshot,
   status = snapshot.hasEvidence ? "ready" : "baseline",
   controller,
+  data,
 }: {
   snapshot: Kr40Snapshot;
   status?: Kr40DataStatus;
   controller?: Kr40Controller;
+  data?: Kr40ViewData;
 }) {
   const completedMinutes = snapshot.strands.reduce((total, strand) => total + strand.minutes, 0);
   const phase = phaseAt(snapshot.day);
@@ -119,6 +122,8 @@ export function Kr40Home({
     <div className="home-page home-page-refined" aria-busy={status === "loading"}>
       {/* Quiet Status Banner */}
       <Kr40StatusBanner status={status} controller={controller} />
+
+      {data?.activeSession ? <ActiveSessionRibbon session={data.activeSession} /> : null}
 
       {/* Clean Date Header */}
       <header className="home-date-header" aria-labelledby="home-heading">
@@ -342,6 +347,22 @@ export function Kr40Home({
           </Link>
         </div>
       </section>
+
+      {data && (data.coachingEnvelope || data.koreanExposurePreference !== undefined || data.fragileItems || data.activeCheckpoint) ? (
+        <section className="home-coaching-signals" aria-label="Current coaching signals">
+          {data.coachingEnvelope || data.koreanExposurePreference !== undefined ? (
+            <KoreanExposureSetting envelope={data.coachingEnvelope} preference={data.koreanExposurePreference} />
+          ) : null}
+          {data.fragileItems ? <FragileItemsSummary items={data.fragileItems} /> : null}
+          {data.activeCheckpoint ? (
+            <aside className="checkpoint-strip" aria-label="Current checkpoint">
+              <div><p className="section-label">Current checkpoint</p><strong>{data.activeCheckpoint.activity ?? "Coaching checkpoint"}</strong></div>
+              <p>{data.activeCheckpoint.nextAction ?? "Continue from the next observable turn."}</p>
+              <span className="checkpoint-strip-meta">{data.activeCheckpoint.pendingItemIds?.length ?? 0} pending item{(data.activeCheckpoint.pendingItemIds?.length ?? 0) === 1 ? "" : "s"}</span>
+            </aside>
+          ) : null}
+        </section>
+      ) : null}
 
       {/* Practice rails and near-term signals */}
       <div className="cockpit-grid">

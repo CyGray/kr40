@@ -27,6 +27,11 @@ export type LanguageItemUpsert = Pick<
   aliases?: readonly string[];
 };
 
+/** Bounded resolver input shared by catalog writes, search, and coaching. */
+export type CanonicalLanguageItemQuery = Partial<LanguageItemUpsert> & {
+  itemId?: string;
+};
+
 export type UpsertLanguageItemsInput = {
   idempotencyKey: string;
   source: "pwa" | "chatgpt_mcp" | "assessment";
@@ -76,8 +81,154 @@ export function normalizeLanguageSearch(value: string): string {
     .replace(/[\s\p{P}\p{S}_]+/gu, "");
 }
 
+/**
+ * Normalize an item identity without applying fuzzy matching.  Grammar
+ * punctuation (`-`, `/`, parentheses, and spacing) is intentionally folded by
+ * the same compact normalizer, so `-아/어서` and `아 어서` resolve to one
+ * canonical identity while genuinely different forms remain distinct.
+ */
+export function normalizeLanguageIdentity(type: LearningItemType, value: string): string {
+  // Keep `type` in the signature to make the domain boundary explicit and to
+  // leave room for future type-specific normalization without changing the
+  // resolver contract.  All three item types currently share NFKC matching.
+  void type;
+  return normalizeLanguageSearch(value);
+}
+
+export type CanonicalLanguageItemMatch =
+  | "item_id"
+  | "korean_exact"
+  | "korean_alias"
+  | "english_exact"
+  | "english_alias"
+  | "alias_exact";
+
+export interface CanonicalLanguageItemResolution {
+  item: LearningItem;
+  match: CanonicalLanguageItemMatch;
+}
+
+function normalizedQueryValue(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = normalizeLanguageSearch(value.trim());
+  return normalized || undefined;
+}
+
+function itemAliases(item: LearningItem): string[] {
+  return Array.isArray(item.aliases)
+    ? item.aliases.filter((alias): alias is string => typeof alias === "string")
+    : [];
+}
+
+function candidateMatch(
+  candidate: LearningItem,
+  query: CanonicalLanguageItemQuery,
+): { rank: number; match: CanonicalLanguageItemMatch } | undefined {
+  if (query.itemId !== undefined && candidate.id === query.itemId) {
+    return query.type === undefined || candidate.type === query.type
+      ? { rank: 0, match: "item_id" }
+      : undefined;
+  }
+  if (query.itemId !== undefined) return undefined;
+  if (query.type !== undefined && candidate.type !== query.type) return undefined;
+
+  const requestedKorean = normalizedQueryValue(query.korean);
+  const requestedEnglish = normalizedQueryValue(query.english);
+  const requestedAliases = (query.aliases ?? [])
+    .map(normalizedQueryValue)
+    .filter((value): value is string => value !== undefined);
+  if (!requestedKorean && !requestedEnglish && requestedAliases.length === 0) return undefined;
+
+  const canonicalKorean = normalizeLanguageIdentity(candidate.type, candidate.korean);
+  const canonicalEnglish = normalizeLanguageSearch(candidate.english);
+  const aliases = itemAliases(candidate).map((alias) => normalizeLanguageIdentity(candidate.type, alias));
+  if (requestedKorean && canonicalKorean === requestedKorean) return { rank: 1, match: "korean_exact" };
+  if (requestedKorean && aliases.includes(requestedKorean)) return { rank: 2, match: "korean_alias" };
+  if (requestedEnglish && canonicalEnglish === requestedEnglish) return { rank: 3, match: "english_exact" };
+  if (requestedEnglish && aliases.includes(requestedEnglish)) return { rank: 4, match: "english_alias" };
+  if (requestedAliases.some((alias) => canonicalKorean === alias || canonicalEnglish === alias || aliases.includes(alias))) {
+    return { rank: 5, match: "alias_exact" };
+  }
+  return undefined;
+}
+
+/**
+ * Resolve a bounded canonical item by exact Korean/English/alias identity.
+ * There is deliberately no substring, edit-distance, or unrestricted database
+ * search here.  If legacy data contains twins, the best exact match wins and
+ * ties use stable id ordering, making retries and rebuilds deterministic.
+ */
+export function resolveCanonicalLanguageItem(
+  candidates: readonly LearningItem[],
+  query: CanonicalLanguageItemQuery,
+): CanonicalLanguageItemResolution | undefined;
+export function resolveCanonicalLanguageItem(
+  query: CanonicalLanguageItemQuery,
+  candidates: readonly LearningItem[],
+): CanonicalLanguageItemResolution | undefined;
+export function resolveCanonicalLanguageItem(
+  first: readonly LearningItem[] | CanonicalLanguageItemQuery,
+  second: CanonicalLanguageItemQuery | readonly LearningItem[],
+): CanonicalLanguageItemResolution | undefined {
+  const firstIsCandidates = Array.isArray(first);
+  const candidates: readonly LearningItem[] = firstIsCandidates
+    ? first as readonly LearningItem[]
+    : second as readonly LearningItem[];
+  const query: CanonicalLanguageItemQuery = firstIsCandidates
+    ? second as CanonicalLanguageItemQuery
+    : first as CanonicalLanguageItemQuery;
+  const ranked = candidates
+    .map((candidate) => {
+      const match = candidateMatch(candidate, query);
+      return match ? { candidate, ...match } : undefined;
+    })
+    .filter((value): value is { candidate: LearningItem; rank: number; match: CanonicalLanguageItemMatch } => value !== undefined)
+    .sort((left, right) => left.rank - right.rank || left.candidate.id.localeCompare(right.candidate.id));
+  const best = ranked[0];
+  return best ? { item: best.candidate, match: best.match } : undefined;
+}
+
+/** Result-only convenience for callers that only need the canonical item. */
+export function resolveLanguageItem(
+  candidates: readonly LearningItem[],
+  query: CanonicalLanguageItemQuery,
+): LearningItem | undefined;
+export function resolveLanguageItem(
+  query: CanonicalLanguageItemQuery,
+  candidates: readonly LearningItem[],
+): LearningItem | undefined;
+export function resolveLanguageItem(
+  first: readonly LearningItem[] | CanonicalLanguageItemQuery,
+  second: CanonicalLanguageItemQuery | readonly LearningItem[],
+): LearningItem | undefined {
+  const firstIsCandidates = Array.isArray(first);
+  return firstIsCandidates
+    ? resolveCanonicalLanguageItem(first as readonly LearningItem[], second as CanonicalLanguageItemQuery)?.item
+    : resolveCanonicalLanguageItem(first as CanonicalLanguageItemQuery, second as readonly LearningItem[])?.item;
+}
+
+export const findCanonicalLanguageItem = resolveLanguageItem;
+
+export function resolveCanonicalLanguageItemId(
+  candidates: readonly LearningItem[],
+  query: CanonicalLanguageItemQuery,
+): string | undefined;
+export function resolveCanonicalLanguageItemId(
+  query: CanonicalLanguageItemQuery,
+  candidates: readonly LearningItem[],
+): string | undefined;
+export function resolveCanonicalLanguageItemId(
+  first: readonly LearningItem[] | CanonicalLanguageItemQuery,
+  second: CanonicalLanguageItemQuery | readonly LearningItem[],
+): string | undefined {
+  const firstIsCandidates = Array.isArray(first);
+  return (firstIsCandidates
+    ? resolveCanonicalLanguageItem(first as readonly LearningItem[], second as CanonicalLanguageItemQuery)
+    : resolveCanonicalLanguageItem(first as CanonicalLanguageItemQuery, second as readonly LearningItem[]))?.item.id;
+}
+
 function languageIdentity(type: LearningItemType, korean: string): string {
-  const normalized = normalizeLanguageSearch(korean);
+  const normalized = normalizeLanguageIdentity(type, korean);
   if (!normalized) throw new Error("Invalid Korean");
   return `${type}:${normalized}`;
 }
@@ -114,13 +265,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function storedAliases(item: LearningItem): string[] {
   return Array.isArray(item.aliases) ? item.aliases.filter((alias) => typeof alias === "string") : [];
-}
-
-function sameLogicalItem(left: StoredItem, right: LearningItem): boolean {
-  if (left.type !== right.type) return false;
-  const inputIdentity = normalizeLanguageSearch(left.korean);
-  return inputIdentity === normalizeLanguageSearch(right.korean) || storedAliases(right)
-    .some((alias) => inputIdentity === normalizeLanguageSearch(alias));
 }
 
 function mergeSearchFields(
@@ -221,19 +365,20 @@ export async function upsertLanguageItems(
   const existing = existingSnapshot.docs.map((document) =>
     learningItemFromFirestore(document.data() as Record<string, unknown>, document.id),
   );
-  const resolved = requested.map((item) => {
-    const matches = existing.filter((candidate) => sameLogicalItem(item, candidate));
-    return { requested: item, existing: matches.length === 1 ? matches[0] : undefined };
-  });
   const resolvedGroups = new Map<string, { existing?: LearningItem; requested: StoredItem[] }>();
-  for (const entry of resolved) {
-    const resolvedId = entry.existing?.id ?? entry.requested.id;
+  // Resolve sequentially against existing and earlier requested items so two
+  // differently formatted aliases in one batch cannot create twins.
+  const resolverCandidates: LearningItem[] = [...existing];
+  for (const requestedItem of requested) {
+    const resolvedItem = resolveCanonicalLanguageItem(resolverCandidates, requestedItem);
+    const resolvedId = resolvedItem?.item.id ?? requestedItem.id;
     const group = resolvedGroups.get(resolvedId);
     if (group) {
-      group.requested.push(entry.requested);
+      group.requested.push(requestedItem);
     } else {
-      resolvedGroups.set(resolvedId, { existing: entry.existing, requested: [entry.requested] });
+      resolvedGroups.set(resolvedId, { existing: resolvedItem?.item, requested: [requestedItem] });
     }
+    if (!resolvedItem) resolverCandidates.push(requestedItem);
   }
   const idempotency = idempotencyRef(db, safeUid, key);
 

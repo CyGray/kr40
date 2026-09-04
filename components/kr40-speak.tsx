@@ -11,6 +11,13 @@ import {
 import { Icon } from "@/components/kr40-icons";
 import { Kr40StatusBanner } from "@/components/kr40-status";
 import {
+  ActiveSessionRibbon,
+  FluencySprintPanel,
+  KoreanExposureSetting,
+  ListeningPathPanel,
+  ScenarioBundleList,
+} from "@/components/kr40-coaching-modes";
+import {
   AssessmentType,
   ScenarioCategory,
   type Scenario,
@@ -192,6 +199,7 @@ export function Kr40Speak({
   return (
     <div className="kr40-view kr40-speak" aria-busy={status === "loading"}>
       <Kr40StatusBanner status={status} controller={controller} />
+      {data?.activeSession ? <ActiveSessionRibbon session={data.activeSession} /> : null}
       <header className="view-header">
         <div>
           <p className="eyebrow">Briefing board · productive output · Day {snapshot.day}</p>
@@ -260,6 +268,17 @@ export function Kr40Speak({
           ) : (
             <div className="empty-ledger empty-ledger-tall"><span className="empty-ledger-mark"><Icon name="mic" size={18} /></span><div><strong>No scenarios in this room yet</strong><p>Projection can supply scenario DTOs without changing this board.</p></div></div>
           )}
+        </div>
+      </section>
+
+      <section className="speak-mode-cues" aria-label="Focused coaching modes">
+        {data?.coachingEnvelope || data?.koreanExposurePreference !== undefined ? (
+          <KoreanExposureSetting envelope={data.coachingEnvelope} preference={data.koreanExposurePreference} />
+        ) : null}
+        {data?.scenarioBundles ? <ScenarioBundleList bundles={data.scenarioBundles} /> : null}
+        <div className="coaching-mode-paths">
+          <FluencySprintPanel sprint={data?.fluencySprint} />
+          <ListeningPathPanel drill={data?.listeningDrills?.[0]} />
         </div>
       </section>
 

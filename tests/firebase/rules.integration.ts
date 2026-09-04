@@ -15,6 +15,15 @@ const OWNER_UID = "rules-owner";
 const OTHER_UID = "rules-other";
 const OWNER_ROOT = `users/${OWNER_UID}`;
 
+function firestoreEmulatorAddress(): { host: string; port: number } {
+  const configured = process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080";
+  const separator = configured.lastIndexOf(":");
+  if (separator <= 0) return { host: configured, port: 8080 };
+  const host = configured.slice(0, separator);
+  const port = Number(configured.slice(separator + 1));
+  return { host, port: Number.isInteger(port) && port > 0 ? port : 8080 };
+}
+
 const readableOwnerPaths = [
   OWNER_ROOT,
   `${OWNER_ROOT}/languageItems/item-1`,
@@ -51,6 +60,8 @@ const fixtureData: Readonly<Record<string, Record<string, unknown>>> = {
   [`${OWNER_ROOT}/activityCompletions/complete-1`]: { activityId: "day-01-output", date: "2026-08-23" },
   [`${OWNER_ROOT}/state/summary`]: { version: 2, readiness: 10 },
   [`${OWNER_ROOT}/state/conference`]: { projectName: "Verified project" },
+  [`${OWNER_ROOT}/state/coachingPreference`]: { koreanExposure: 35 },
+  [`${OWNER_ROOT}/coachingDrills/drill-1`]: { transcript: "private drill script" },
   [`${OWNER_ROOT}/state/private`]: { secret: true },
 };
 
@@ -73,11 +84,12 @@ async function seedFixtures(): Promise<void> {
 
 test.before(async () => {
   const rules = await readFile(path.resolve(process.cwd(), "firestore.rules"), "utf8");
+  const emulator = firestoreEmulatorAddress();
   environment = await initializeTestEnvironment({
     projectId: PROJECT_ID,
     firestore: {
-      host: "127.0.0.1",
-      port: 8080,
+      host: emulator.host,
+      port: emulator.port,
       rules,
     },
   });
@@ -101,6 +113,8 @@ test("signed-in user reads own root, seeded, durable, and derived documents only
   }
 
   await assertFails(db.doc(`${OWNER_ROOT}/state/private`).get());
+  await assertFails(db.doc(`${OWNER_ROOT}/state/coachingPreference`).get());
+  await assertFails(db.doc(`${OWNER_ROOT}/coachingDrills/drill-1`).get());
   await assertFails(db.doc(`${OWNER_ROOT}/unknown/private`).get());
 });
 
@@ -155,6 +169,8 @@ test("browser cannot write derived, bootstrap, or reference collections", async 
     [`${OWNER_ROOT}/coachingNotes/checkpoint-2`, { category: "checkpoint", checkpoint: { status: "active" } }],
     [`${OWNER_ROOT}/activityCompletions/complete-2`, { activityId: "day-01-output", date: "2026-08-23" }],
     [`${OWNER_ROOT}/state/summary`, { readiness: 100 }],
+    [`${OWNER_ROOT}/state/coachingPreference`, { koreanExposure: "korean-first" }],
+    [`${OWNER_ROOT}/coachingDrills/drill-2`, { transcript: "forged" }],
     [`${OWNER_ROOT}/idempotency/retry-1`, { operation: "record_evidence" }],
     [`${OWNER_ROOT}/bootstrap/day2-v1`, { status: "complete" }],
     [`${OWNER_ROOT}/languageItems/item-2`, { type: "chunk", korean: "잘 모르겠어요" }],
@@ -170,6 +186,8 @@ test("browser cannot write derived, bootstrap, or reference collections", async 
 
   await assertFails(db.doc(`${OWNER_ROOT}/state/summary`).update({ readiness: 100 }));
   await assertFails(db.doc(`${OWNER_ROOT}/state/conference`).update({ projectName: "tampered" }));
+  await assertFails(db.doc(`${OWNER_ROOT}/state/coachingPreference`).update({ koreanExposure: 75 }));
+  await assertFails(db.doc(`${OWNER_ROOT}/coachingDrills/drill-1`).update({ transcript: "forged" }));
   await assertFails(db.doc(`${OWNER_ROOT}/itemProgress/item-1`).delete());
   await assertFails(db.doc(`${OWNER_ROOT}/checkpoints/2026-08-22`).delete());
 });
@@ -219,6 +237,8 @@ test("unknown collections, nested paths, and idempotency documents stay private"
     `${OWNER_ROOT}/notACollection/secret`,
     `${OWNER_ROOT}/languageItems/item-1/private/nested`,
     `${OWNER_ROOT}/state/summary/private/nested`,
+    `${OWNER_ROOT}/state/coachingPreference`,
+    `${OWNER_ROOT}/coachingDrills/drill-1`,
     `${OWNER_ROOT}/idempotency/retry-1`,
     `users/${OTHER_UID}/idempotency/retry-1`,
   ];
@@ -247,6 +267,7 @@ test("malformed browser documents never become writable", async () => {
     `${OWNER_ROOT}/dailyLogs/malformed`,
     `${OWNER_ROOT}/itemProgress/malformed`,
     `${OWNER_ROOT}/state/malformed`,
+    `${OWNER_ROOT}/coachingDrills/malformed`,
     `${OWNER_ROOT}/idempotency/malformed`,
     `${OWNER_ROOT}/bootstrap/malformed`,
   ];

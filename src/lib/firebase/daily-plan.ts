@@ -13,6 +13,7 @@ import {
 } from "../../domain/types";
 import { toMissionDate } from "../../domain/mission";
 import { assertDateKey, assertUserUid, curriculumRef, todayDateKey } from "./paths";
+import { activityIdAliases } from "./coaching-state";
 
 type RecordLike = Record<string, unknown>;
 
@@ -143,6 +144,8 @@ function defaultPlan(date: string, missionDay: number): CurriculumPlan {
 export type DailyPlanProjectionInput = Omit<AdaptiveDailyPlanInput, "basePlan"> & {
   date: string;
   basePlan?: CurriculumPlan;
+  /** Durable completion facts are separate from minutes and never imply score. */
+  completedActivityIds?: readonly string[];
 };
 
 export type DualCurriculumPlan = CurriculumPlan & {
@@ -155,7 +158,48 @@ export function deriveCurrentDailyPlan(input: DailyPlanProjectionInput): Curricu
   const date = assertDateKey(input.date);
   const missionDay = Math.max(1, Math.min(40, Math.trunc(input.missionDay ?? 1)));
   const basePlan = input.basePlan ?? defaultPlan(date, missionDay);
-  return deriveAdaptiveDailyPlan({ ...input, basePlan, missionDay });
+  const plan = deriveAdaptiveDailyPlan({ ...input, basePlan, missionDay });
+  return reconcileCompletedActivities(plan, input.completedActivityIds, input.today);
+}
+
+function completionMatchesActivity(
+  activityId: string,
+  completedActivityIds: ReadonlySet<string>,
+): boolean {
+  if (completedActivityIds.has(activityId)) return true;
+  try {
+    return activityIdAliases(activityId).some((alias) => completedActivityIds.has(alias));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Keep the persisted curriculum status aligned with durable completion facts
+ * and strand minutes. The read-model repository repeats this reconciliation
+ * for old plans, while doing it here prevents raw curriculum reads from
+ * advertising a completed activity as `not_started`.
+ */
+function reconcileCompletedActivities(
+  plan: CurriculumPlan,
+  completedActivityIds: readonly string[] | undefined,
+  today: AdaptiveDailyPlanInput["today"],
+): CurriculumPlan {
+  if ((!completedActivityIds || completedActivityIds.length === 0) && !today) return plan;
+  const completed = new Set(completedActivityIds ?? []);
+  return {
+    ...plan,
+    activities: plan.activities.map((activity) => {
+      const complete = completionMatchesActivity(activity.id, completed) ||
+        (today?.[activity.strand] ?? 0) >= activity.targetMinutes;
+      const inProgress = (today?.[activity.strand] ?? 0) > 0;
+      return complete
+        ? { ...activity, status: "completed" }
+        : inProgress
+          ? { ...activity, status: "in_progress" }
+          : activity;
+    }),
+  };
 }
 
 /** Persist one current-day plan after deriving it entirely from durable state. */

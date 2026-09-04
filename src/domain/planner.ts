@@ -1,5 +1,6 @@
 import { CONFERENCE_RELEVANCE_THRESHOLD, FULL_DAY_TARGET_MINUTES, READINESS_WEIGHTS, STRAND_MINIMUM_MINUTES, STRAND_TARGET_MINUTES } from "./constants";
-import { deriveItemProgress, evidenceResultForType } from "./mastery";
+import { deriveItemProgress, evidenceObservationMetadata, evidenceOutcomeFor, evidenceStrengthFor } from "./mastery";
+import { deriveFragileItems } from "./fragility";
 import { deriveSevenDayMomentum } from "./momentum";
 import { clampScore, clampUnit, roundScore } from "./numbers";
 import { missionDayAt, toMissionDate } from "./mission";
@@ -108,7 +109,8 @@ function evidenceProficiencyReach(event: Evidence): number {
 }
 
 function evidenceContextKey(event: Evidence): string {
-  if (event.itemId) return `item:${event.itemId}`;
+  const context = evidenceObservationMetadata(event).context;
+  if (event.itemId) return `item:${event.itemId}|context:${context ?? "unknown"}`;
   if (event.sessionId) return `session:${event.sessionId}`;
   return `evidence:${event.type}`;
 }
@@ -251,16 +253,17 @@ function addEvidenceObservations(
 ): void {
   const itemMap = new Map(items.map((item) => [item.id, item]));
   for (const event of evidence) {
-    const result = evidenceResultForType(event.type);
+    const result = evidenceOutcomeFor(event);
     // Encounter is durable exposure, not a demonstrated skill outcome.
     if (result === "neutral") continue;
     const item = event.itemId ? itemMap.get(event.itemId) : undefined;
+    const observationStrength = evidenceStrengthFor(event);
     for (const target of semanticEvidenceTargets(event, item)) {
       addObservation(
         map,
         target.skill,
-        eventScore(result),
-        defaultEvidenceConfidence(event) * target.strength,
+        eventScore(result) * observationStrength,
+        defaultEvidenceConfidence(event) * target.strength * observationStrength,
         event.createdAt,
         true,
         result === "success" ? true : result === "failure" ? false : undefined,
@@ -330,6 +333,51 @@ function addSessionObservations(map: ObservationMap, sessions: readonly Learning
     const latency = finite(metrics.responseLatencyMs);
     if (latency !== undefined) {
       addObservation(map, Skill.AUTOMATICITY, 1 - Math.min(1, latency / 5_000), 0.45, at, false, undefined, 1, `session:${session.id}`);
+    }
+
+    const englishEscapes = finite(metrics.englishEscapes);
+    if (englishEscapes !== undefined) {
+      addObservation(
+        map,
+        Skill.AUTOMATICITY,
+        1 - Math.min(1, Math.max(0, englishEscapes) / 10),
+        0.35,
+        at,
+        false,
+        undefined,
+        1,
+        `session:${session.id}|english-escapes`,
+      );
+    }
+
+    const continuousKoreanSeconds = finite(metrics.continuousKoreanSeconds);
+    if (continuousKoreanSeconds !== undefined) {
+      addObservation(
+        map,
+        Skill.AUTOMATICITY,
+        Math.min(1, Math.max(0, continuousKoreanSeconds) / 60),
+        0.4,
+        at,
+        false,
+        undefined,
+        1,
+        `session:${session.id}|continuous-korean`,
+      );
+    }
+
+    const clausesObserved = finite(metrics.clausesObserved);
+    if (clausesObserved !== undefined) {
+      addObservation(
+        map,
+        Skill.AUTOMATICITY,
+        Math.min(1, Math.max(0, clausesObserved) / 8),
+        0.35,
+        at,
+        false,
+        undefined,
+        1,
+        `session:${session.id}|clauses`,
+      );
     }
   }
 }
@@ -577,7 +625,7 @@ export function deriveRecentSignals(
   for (const event of orderedEvidence) {
     if (latestByTarget.get(evidenceRecencyKey(event)) !== event) continue;
     const label = itemLabel(event, itemMap);
-    const result = evidenceResultForType(event.type);
+    const result = evidenceOutcomeFor(event);
     if (result === "success") {
       addUnique(wins, `${event.type.replaceAll("_", " ")}: ${label}`, limit);
     } else if (result === "failure") {
@@ -1275,7 +1323,7 @@ function recentFailureItemIds(evidence: readonly Evidence[] | undefined): string
   return [...new Set(
     ordered
       .filter((event) => latestByTarget.get(evidenceRecencyKey(event)) === event)
-      .filter((event) => evidenceResultForType(event.type) === "failure" && event.itemId)
+      .filter((event) => evidenceOutcomeFor(event) === "failure" && event.itemId)
       .map((event) => event.itemId as string),
   )].slice(0, PLANNER_TUNING.maxRecentFailureItems);
 }
@@ -1291,7 +1339,7 @@ function recentFailureTargetCount(evidence: readonly Evidence[] | undefined): nu
     if (!latestByTarget.has(key)) latestByTarget.set(key, event);
   }
   return [...latestByTarget.values()]
-    .filter((event) => evidenceResultForType(event.type) === "failure")
+    .filter((event) => evidenceOutcomeFor(event) === "failure")
     .length;
 }
 
@@ -1478,6 +1526,11 @@ export function deriveLearnerSummary(input: LearnerProjectionInput): LearnerSumm
   const skills = skillScoresFromRecords(skillRecords);
   const readiness = deriveReadiness(skillRecords);
   const progress = input.itemProgress ?? progressFromProjectionEvidence(input.evidence);
+  const fragileItems = deriveFragileItems({
+    evidence: input.evidence,
+    itemProgress: progress,
+    items: input.items,
+  });
   const due = deriveDueItems(unknownSafeProgress(progress), input.asOf);
   const productiveCounts = deriveProductiveCounts(unknownSafeProgress(progress));
   const momentum = deriveSevenDayMomentum({
@@ -1530,6 +1583,7 @@ export function deriveLearnerSummary(input: LearnerProjectionInput): LearnerSumm
     dueItems: due.dueItems,
     dueItemIds: due.dueItemIds,
     productiveCounts,
+    fragileItems,
     recentProblems: signals.recentProblems,
     recentWins: signals.recentWins,
     momentum,

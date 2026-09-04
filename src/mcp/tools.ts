@@ -24,6 +24,14 @@ import type {
   ReviewResultsInput,
 } from "../lib/firebase/coach-repository";
 import type { getLearningSnapshot as getCoachLearningSnapshot } from "../lib/firebase/coach-repository";
+import type {
+  finishLiveCoachingSession,
+  getActiveLiveCoachingSession,
+  getListeningDrill,
+  recordCoachingTurn,
+  recordListeningAttempt,
+  startLiveCoachingSession,
+} from "../lib/firebase/live-coaching";
 import type { upsertLanguageItems as upsertLanguageItemsRepository } from "../lib/firebase/language-items";
 import type {
   completeDailyActivity as completeDailyActivityRepository,
@@ -55,6 +63,12 @@ import {
   upsertLanguageItemsSchema,
   completeDailyActivitySchema,
   saveLearningNoteSchema,
+  startCoachingSessionSchema,
+  getActiveSessionSchema,
+  recordCoachingTurnSchema,
+  finishCoachingSessionSchema,
+  getListeningDrillSchema,
+  recordListeningAttemptSchema,
   type GetConferenceContextInput,
   type GetDueItemsInput,
   type GetItemProgressInput,
@@ -73,6 +87,12 @@ import {
   type UpsertLanguageItemsInput,
   type CompleteDailyActivityInput,
   type SaveLearningNoteInput,
+  type StartCoachingSessionInput,
+  type GetActiveSessionInput,
+  type RecordCoachingTurnInput,
+  type FinishCoachingSessionInput,
+  type GetListeningDrillInput,
+  type RecordListeningAttemptInput,
 } from "./schemas";
 
 // Lower repositories hash timestamp for single writes. Keep first server
@@ -102,6 +122,12 @@ export type McpToolDependencies = {
   recordReviewResults: typeof recordReviewResults;
   recordConversationAssessment: typeof recordConversationAssessment;
   recordBossBattle: typeof recordBossBattle;
+  startCoachingSession: typeof startLiveCoachingSession;
+  getActiveSession: typeof getActiveLiveCoachingSession;
+  recordCoachingTurn: typeof recordCoachingTurn;
+  finishCoachingSession: typeof finishLiveCoachingSession;
+  getListeningDrill: typeof getListeningDrill;
+  recordListeningAttempt: typeof recordListeningAttempt;
 };
 
 const defaultDependencies: McpToolDependencies = {
@@ -141,6 +167,18 @@ const defaultDependencies: McpToolDependencies = {
     import("../lib/firebase/coach-repository").then(({ recordConversationAssessment: fn }) => fn(...args)),
   recordBossBattle: (...args: Parameters<typeof recordBossBattle>) =>
     import("../lib/firebase/coach-repository").then(({ recordBossBattle: fn }) => fn(...args)),
+  startCoachingSession: (...args: Parameters<typeof startLiveCoachingSession>) =>
+    import("../lib/firebase/live-coaching").then(({ startLiveCoachingSession: fn }) => fn(...args)),
+  getActiveSession: (...args: Parameters<typeof getActiveLiveCoachingSession>) =>
+    import("../lib/firebase/live-coaching").then(({ getActiveLiveCoachingSession: fn }) => fn(...args)),
+  recordCoachingTurn: (...args: Parameters<typeof recordCoachingTurn>) =>
+    import("../lib/firebase/live-coaching").then(({ recordCoachingTurn: fn }) => fn(...args)),
+  finishCoachingSession: (...args: Parameters<typeof finishLiveCoachingSession>) =>
+    import("../lib/firebase/live-coaching").then(({ finishLiveCoachingSession: fn }) => fn(...args)),
+  getListeningDrill: (...args: Parameters<typeof getListeningDrill>) =>
+    import("../lib/firebase/live-coaching").then(({ getListeningDrill: fn }) => fn(...args)),
+  recordListeningAttempt: (...args: Parameters<typeof recordListeningAttempt>) =>
+    import("../lib/firebase/live-coaching").then(({ recordListeningAttempt: fn }) => fn(...args)),
 };
 
 function jsonResult(value: unknown): CallToolResult {
@@ -374,6 +412,119 @@ export async function runGetConferenceContext(
     const input = getConferenceContextSchema.parse(args);
     void input;
     return jsonResult(await dependencies.getConferenceContext(getMcpUserUid()));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+/** Start/resume returns the complete evidence-derived coaching packet. */
+export async function runStartCoachingSession(
+  args: StartCoachingSessionInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = startCoachingSessionSchema.parse(args);
+    return jsonResult(await dependencies.startCoachingSession(getMcpUserUid(), {
+      ...input,
+      source: "chatgpt_mcp",
+      timestamp: serverReceiptTimestamp("coaching-start", input.idempotencyKey),
+    }));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runGetActiveSession(
+  args: GetActiveSessionInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    getActiveSessionSchema.parse(args);
+    return jsonResult(await dependencies.getActiveSession(getMcpUserUid()));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runRecordCoachingTurn(
+  args: RecordCoachingTurnInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = recordCoachingTurnSchema.parse(args);
+    return jsonResult(await dependencies.recordCoachingTurn(getMcpUserUid(), {
+      ...input,
+      source: "chatgpt_mcp",
+      timestamp: serverReceiptTimestamp("coaching-turn", input.idempotencyKey),
+    }));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runFinishCoachingSession(
+  args: FinishCoachingSessionInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = finishCoachingSessionSchema.parse(args);
+    const checkpoint = input.checkpoint;
+    const metrics = input.metrics === undefined ? undefined : {
+      ...input.metrics,
+      ...(input.metrics.continuousKoreanSec !== undefined
+        ? { continuousKoreanSeconds: input.metrics.continuousKoreanSec }
+        : {}),
+    };
+    return jsonResult(await dependencies.finishCoachingSession(getMcpUserUid(), {
+      idempotencyKey: input.idempotencyKey,
+      sessionId: input.sessionId,
+      status: input.outcome,
+      strandSeconds: input.strandSeconds,
+      ...(metrics ? { metrics } : {}),
+      ...(input.activityIds ? { completedActivityIds: input.activityIds } : {}),
+      ...(checkpoint ? {
+        finalCheckpoint: {
+          activity: checkpoint.activity,
+          ...(checkpoint.introducedItemIds ? { introducedItemIds: checkpoint.introducedItemIds } : {}),
+          ...(checkpoint.pendingItemIds ? { pendingItemIds: checkpoint.pendingItemIds } : {}),
+          nextAction: checkpoint.nextAction,
+          ...(checkpoint.track ? { track: checkpoint.track } : {}),
+          ...(checkpoint.supersedesNoteId ? { supersedesNoteId: checkpoint.supersedesNoteId } : {}),
+          ...(checkpoint.status ? { status: checkpoint.status } : {}),
+        },
+        ...(checkpoint.noteId ? { checkpointNoteId: checkpoint.noteId } : {}),
+      } : {}),
+      source: "chatgpt_mcp",
+      timestamp: serverReceiptTimestamp("coaching-finish", input.idempotencyKey),
+    }));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runGetListeningDrill(
+  args: GetListeningDrillInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = getListeningDrillSchema.parse(args);
+    return jsonResult(await dependencies.getListeningDrill(getMcpUserUid(), input));
+  } catch (error) {
+    return errorResult(error);
+  }
+}
+
+export async function runRecordListeningAttempt(
+  args: RecordListeningAttemptInput,
+  dependencies: McpToolDependencies = defaultDependencies,
+): Promise<CallToolResult> {
+  try {
+    const input = recordListeningAttemptSchema.parse(args);
+    return jsonResult(await dependencies.recordListeningAttempt(getMcpUserUid(), {
+      ...input,
+      source: "chatgpt_mcp",
+      timestamp: serverReceiptTimestamp("listening-attempt", input.idempotencyKey),
+    }));
   } catch (error) {
     return errorResult(error);
   }

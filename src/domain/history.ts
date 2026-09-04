@@ -163,8 +163,35 @@ function minutesFromSessions(
   const minutes = zeroMinutes();
   for (const session of sessions ?? []) {
     if (safeMissionDate(session.startedAt) !== date) continue;
-    const strand = session.strand ?? "output";
-    minutes[strand] += projectSessionMinutes(nonNegative(session.metrics?.durationSec));
+    const durationSec = nonNegative(session.metrics?.durationSec);
+    const metrics = session.metrics as Record<string, unknown> | undefined;
+    const breakdown = metrics?.strandSeconds;
+    if (!breakdown || typeof breakdown !== "object" || Array.isArray(breakdown)) {
+      minutes[session.strand ?? "output"] += projectSessionMinutes(durationSec);
+      continue;
+    }
+    const seconds = Object.fromEntries(
+      FOUR_STRANDS.map((strand) => {
+        const value = (breakdown as Record<string, unknown>)[strand];
+        return [strand, typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0];
+      }),
+    ) as unknown as StrandMinutes;
+    const rawTotal = FOUR_STRANDS.reduce((sum, strand) => sum + seconds[strand], 0);
+    if (rawTotal > durationSec && rawTotal > 0) {
+      const scale = durationSec / rawTotal;
+      for (const strand of FOUR_STRANDS) seconds[strand] *= scale;
+    }
+    for (const strand of FOUR_STRANDS) minutes[strand] += Math.floor(seconds[strand] / 60);
+    let remainder = Math.max(0, projectSessionMinutes(durationSec) - FOUR_STRANDS.reduce((sum, strand) => sum + Math.floor(seconds[strand] / 60), 0));
+    const preferred = session.strand ?? "output";
+    const ranked = [...FOUR_STRANDS].sort((left, right) =>
+      (left === preferred ? -1 : right === preferred ? 1 : 0) ||
+      (seconds[right] % 60) - (seconds[left] % 60) || left.localeCompare(right));
+    for (const strand of ranked) {
+      if (remainder <= 0) break;
+      minutes[strand] += 1;
+      remainder -= 1;
+    }
   }
   return minutes;
 }

@@ -50,6 +50,16 @@ export function conferenceContextPath(uid: string): string {
   return `${userPath(uid)}/state/conference`;
 }
 
+/** Server-owned learner preference; never a derived-state setter. */
+export function coachingPreferencePath(uid: string): string {
+  return `${userPath(uid)}/state/coachingPreference`;
+}
+
+/** Opaque, server-managed listening drill state. Transcript text never enters MCP inputs. */
+export function coachingDrillPath(uid: string, drillId: string): string {
+  return `${userPath(uid)}/coachingDrills/${assertDocumentId(drillId, "coaching drill ID")}`;
+}
+
 /** Explicit name for callers rebuilding the derived learner read model. */
 export const learnerSummaryPath = summaryPath;
 
@@ -105,6 +115,14 @@ export function summaryRef(db: Firestore, uid: string): DocumentReference {
 
 export function conferenceContextRef(db: Firestore, uid: string): DocumentReference {
   return db.doc(conferenceContextPath(uid));
+}
+
+export function coachingPreferenceRef(db: Firestore, uid: string): DocumentReference {
+  return db.doc(coachingPreferencePath(uid));
+}
+
+export function coachingDrillRef(db: Firestore, uid: string, drillId: string): DocumentReference {
+  return db.doc(coachingDrillPath(uid, drillId));
 }
 
 export const learnerSummaryRef = summaryRef;

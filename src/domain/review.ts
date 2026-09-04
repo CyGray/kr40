@@ -7,11 +7,11 @@ import {
   MISSION_REVIEW_INTERVAL_CAP_DAYS,
   REVIEW_INTERVAL_DAYS,
 } from "./constants";
-import { evidenceResultForType } from "./mastery";
+import { evidenceOutcomeFor } from "./mastery";
 import { addMissionDays, daysBetweenMissionDates, missionDateStartIso, toMissionDate } from "./mission";
 import type { DateLike } from "./mission";
 import { clampUnit, nonNegativeInteger } from "./numbers";
-import { EvidenceResult, EvidenceType, MasteryStage } from "./types";
+import { EvidenceResult, MasteryStage } from "./types";
 import type { Evidence, ItemProgress, LearningItem, ISODate, ISODateTime } from "./types";
 
 export interface ReviewScheduleOptions {
@@ -47,12 +47,7 @@ function relevanceOf(item: LearningItem): number {
 
 function failedEvidence(progress: ItemProgress, evidence?: Evidence): boolean {
   return (
-    (evidence !== undefined && evidenceResultForType(evidence.type) === EvidenceResult.FAILURE) ||
-    evidence?.type === EvidenceType.RECOGNITION_FAILURE ||
-    evidence?.type === EvidenceType.PROMPTED_RECALL_FAILURE ||
-    evidence?.type === EvidenceType.PRODUCTION_ERROR ||
-    evidence?.type === EvidenceType.LISTENING_COMPREHENSION_FAILURE ||
-    evidence?.type === EvidenceType.REPAIR_FAILURE ||
+    (evidence !== undefined && evidenceOutcomeFor(evidence) === EvidenceResult.FAILURE) ||
     progress.lastEvidenceResult === EvidenceResult.FAILURE
   );
 }

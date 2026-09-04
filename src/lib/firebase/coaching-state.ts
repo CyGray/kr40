@@ -27,6 +27,10 @@ export type CoachingCheckpointInput = {
   pendingItemIds?: readonly string[];
   nextAction: string;
   sessionId?: string;
+  /** Logical continuity track; old notes default to the coaching track. */
+  track?: string;
+  /** Optional explicit predecessor. The predecessor remains in history. */
+  supersedesNoteId?: string;
   status?: CheckpointStatus;
 };
 
@@ -52,6 +56,9 @@ export type LearningNoteView = {
     pendingItemIds: string[];
     nextAction: string;
     sessionId?: string;
+    track: string;
+    supersedesNoteId?: string;
+    supersededByNoteId?: string;
     status: CheckpointStatus;
   };
   createdAt: string;
@@ -104,22 +111,29 @@ function itemIds(value: readonly string[] | undefined, field: string): string[] 
   return [...new Set(value.map((itemId) => assertDocumentId(itemId, field)))];
 }
 
-function checkpoint(input: CoachingCheckpointInput | undefined): NonNullable<LearningNoteView["checkpoint"]> {
+/** Normalize a checkpoint before a larger server transaction embeds it. */
+export function normalizeCoachingCheckpoint(input: CoachingCheckpointInput | undefined): NonNullable<LearningNoteView["checkpoint"]> {
   if (!input || !isRecord(input)) throw new Error("Checkpoint details are required");
   const status = input.status ?? "active";
   if (status !== "active" && status !== "completed") throw new Error("Invalid checkpoint status");
   const sessionId = input.sessionId === undefined ? undefined : assertDocumentId(input.sessionId, "session ID");
+  const track = input.track === undefined ? "coaching" : text(input.track, "checkpoint track", 80)!;
+  const supersedesNoteId = input.supersedesNoteId === undefined
+    ? undefined
+    : assertDocumentId(input.supersedesNoteId, "superseded note ID");
   return {
     activity: text(input.activity, "checkpoint activity", 160)!,
     introducedItemIds: itemIds(input.introducedItemIds, "introduced item IDs"),
     pendingItemIds: itemIds(input.pendingItemIds, "pending item IDs"),
     nextAction: text(input.nextAction, "checkpoint next action", 700)!,
     ...(sessionId ? { sessionId } : {}),
+    track,
+    ...(supersedesNoteId ? { supersedesNoteId } : {}),
     status,
   };
 }
 
-function noteFromFirestore(noteId: string, value: Record<string, unknown>): LearningNoteView | null {
+export function learningNoteFromFirestore(noteId: string, value: Record<string, unknown>): LearningNoteView | null {
   const category = value.category;
   const missionDate = value.missionDate;
   const createdAt = value.createdAt;
@@ -142,6 +156,15 @@ function noteFromFirestore(noteId: string, value: Record<string, unknown>): Lear
         : [],
       nextAction: checkpointValue.nextAction.slice(0, 700),
       ...(typeof checkpointValue.sessionId === "string" ? { sessionId: checkpointValue.sessionId } : {}),
+      track: typeof checkpointValue.track === "string" && checkpointValue.track.trim()
+        ? checkpointValue.track.slice(0, 80)
+        : "coaching",
+      ...(typeof checkpointValue.supersedesNoteId === "string"
+        ? { supersedesNoteId: checkpointValue.supersedesNoteId }
+        : {}),
+      ...(typeof checkpointValue.supersededByNoteId === "string"
+        ? { supersededByNoteId: checkpointValue.supersededByNoteId }
+        : {}),
       status: checkpointValue.status as CheckpointStatus,
     }
     : undefined;
@@ -185,7 +208,8 @@ function resultFromEnvelope(data: Record<string, unknown> | undefined, operation
   return null;
 }
 
-async function assertItemsExist(firestore: Firestore, uid: string, ids: readonly string[]): Promise<void> {
+/** Preflight only: finish-session transactions use this before their atomic write. */
+export async function assertCheckpointItemsExist(firestore: Firestore, uid: string, ids: readonly string[]): Promise<void> {
   if (ids.length === 0) return;
   const snapshots = await firestore.getAll(...ids.map((itemId) => languageItemRef(firestore, uid, itemId)));
   if (snapshots.some((snapshot) => !snapshot.exists)) throw new Error("Invalid checkpoint item ID: learning item not found");
@@ -203,7 +227,7 @@ export async function saveLearningNote(
   if (!NOTE_CATEGORIES.includes(input.category)) throw new Error("Invalid learning note category");
   const occurredAt = validateOccurredAt(input.timestamp);
   const noteId = input.noteId === undefined ? `note-${randomUUID()}` : assertDocumentId(input.noteId, "note ID");
-  const savedCheckpoint = input.category === "checkpoint" ? checkpoint(input.checkpoint) : undefined;
+  const savedCheckpoint = input.category === "checkpoint" ? normalizeCoachingCheckpoint(input.checkpoint) : undefined;
   if (input.category !== "checkpoint" && input.checkpoint !== undefined) throw new Error("Checkpoint is only valid for checkpoint notes");
   const savedText = text(input.text, "note text", 1_200, input.category !== "checkpoint");
   if (input.category === "checkpoint" && savedText === undefined && !savedCheckpoint) throw new Error("Checkpoint details are required");
@@ -211,7 +235,7 @@ export async function saveLearningNote(
     ...(savedCheckpoint?.introducedItemIds ?? []),
     ...(savedCheckpoint?.pendingItemIds ?? []),
   ])];
-  await assertItemsExist(db, safeUid, referencedItems);
+  await assertCheckpointItemsExist(db, safeUid, referencedItems);
   const payloadHash = requestHash({
     operation: "save_learning_note",
     noteId: input.noteId,
@@ -222,8 +246,18 @@ export async function saveLearningNote(
   });
   const idempotency = idempotencyRef(db, safeUid, key);
   const note = coachingNoteRef(db, safeUid, noteId);
+  const explicitSupersededReference = savedCheckpoint?.supersedesNoteId
+    ? coachingNoteRef(db, safeUid, savedCheckpoint.supersedesNoteId)
+    : undefined;
+  if (explicitSupersededReference?.path === note.path) {
+    throw new Error("Checkpoint cannot supersede itself");
+  }
   return db.runTransaction(async (transaction) => {
-    const idempotencySnapshot = await transaction.get(idempotency);
+    const [idempotencySnapshot, existing, explicitSupersededSnapshot] = await transaction.getAll(
+      idempotency,
+      note,
+      ...(explicitSupersededReference ? [explicitSupersededReference] : []),
+    );
     if (idempotencySnapshot.exists) {
       const data = idempotencySnapshot.data() as Record<string, unknown> | undefined;
       if (data?.operation !== "save_learning_note") throw new Error("Idempotency key payload conflict");
@@ -232,7 +266,30 @@ export async function saveLearningNote(
       if (!result || !("noteId" in result)) throw new Error("Idempotency record is incomplete");
       return { ...result, duplicate: true };
     }
-    const existing = await transaction.get(note);
+    // Checkpoint notes form a small, server-owned state machine. Keep their
+    // append-only history, but close prior active checkpoints on the same
+    // logical track before publishing the new one. The flat status query is
+    // the canonical bounded path; the category query is only a migration
+    // fallback for old notes that do not have checkpointStatus yet.
+    const activeCheckpointSnapshots = savedCheckpoint?.status === "active"
+      ? await Promise.all([
+        transaction.get(
+          userCollection(db, safeUid, "coachingNotes")
+            .where("checkpointStatus", "==", "active")
+            .limit(100),
+        ),
+        transaction.get(
+          userCollection(db, safeUid, "coachingNotes")
+            .where("category", "==", "checkpoint")
+            .limit(100),
+        ),
+      ])
+      : undefined;
+    const activeCheckpointDocuments = activeCheckpointSnapshots
+      ? [...new Map(activeCheckpointSnapshots.flatMap((snapshot) =>
+        snapshot.docs.map((document) => [document.id, document] as const),
+      )).values()]
+      : [];
     if (existing.exists) {
       const existingCategory = existing.data()?.category;
       if (existingCategory !== input.category) {
@@ -240,6 +297,42 @@ export async function saveLearningNote(
       }
     }
     const recordedAt = new Date().toISOString();
+    if (savedCheckpoint?.status === "active") {
+      const supersededIds = new Set<string>();
+      for (const snapshot of activeCheckpointDocuments) {
+        if (snapshot.id === noteId) continue;
+        const previous = learningNoteFromFirestore(snapshot.id, snapshot.data() as Record<string, unknown>);
+        const previousCheckpoint = previous?.checkpoint;
+        if (!previousCheckpoint || previousCheckpoint.status !== "active") continue;
+        if (previousCheckpoint.track === savedCheckpoint.track || previousCheckpoint.supersedesNoteId === noteId) {
+          supersededIds.add(snapshot.id);
+        }
+      }
+      if (savedCheckpoint.supersedesNoteId) {
+        if (!explicitSupersededSnapshot?.exists) throw new Error("Superseded checkpoint not found");
+        supersededIds.add(savedCheckpoint.supersedesNoteId);
+      }
+      for (const supersededId of supersededIds) {
+        const supersededReference = coachingNoteRef(db, safeUid, supersededId);
+        const supersededSnapshot = activeCheckpointDocuments.find((snapshot) => snapshot.id === supersededId) ?? (
+          explicitSupersededReference?.id === supersededId ? explicitSupersededSnapshot : undefined
+        );
+        if (!supersededSnapshot) continue;
+        const previous = learningNoteFromFirestore(supersededId, supersededSnapshot.data() as Record<string, unknown>);
+        if (!previous?.checkpoint || previous.checkpoint.status !== "active") continue;
+        transaction.set(supersededReference, {
+          checkpoint: {
+            ...previous.checkpoint,
+            status: "completed",
+            supersededByNoteId: noteId,
+          },
+          checkpointStatus: "completed",
+          checkpointTrack: previous.checkpoint.track ?? "coaching",
+          supersededByNoteId: noteId,
+          updatedAt: Timestamp.fromDate(new Date(recordedAt)),
+        }, { merge: true });
+      }
+    }
     const result: SaveLearningNoteResult = { duplicate: false, noteId, recordedAt };
     const noteData: Record<string, unknown> = {
       noteId,
@@ -250,7 +343,13 @@ export async function saveLearningNote(
     };
     if (!existing.exists) noteData.createdAt = Timestamp.fromDate(new Date(recordedAt));
     if (savedText !== undefined) noteData.text = savedText;
-    if (savedCheckpoint !== undefined) noteData.checkpoint = savedCheckpoint;
+    if (savedCheckpoint !== undefined) {
+      noteData.checkpoint = savedCheckpoint;
+      // Flat fields make the current active checkpoint retrievable without a
+      // compound index while nested data remains the canonical note shape.
+      noteData.checkpointStatus = savedCheckpoint.status;
+      noteData.checkpointTrack = savedCheckpoint.track ?? "coaching";
+    }
     transaction.set(note, noteData, { merge: true });
     transaction.create(idempotency, {
       operation: "save_learning_note",
@@ -270,14 +369,33 @@ export async function getRelevantLearningNotes(
   db: Firestore = getFirebaseAdminDb(),
 ): Promise<{ activeCheckpoint: LearningNoteView | null; notes: LearningNoteView[] }> {
   const safeUid = assertUserUid(uid);
-  const snapshot = await userCollection(db, safeUid, "coachingNotes")
-    .orderBy("updatedAt", "desc")
-    .limit(20)
-    .get();
-  const notes = snapshot.docs
-    .map((document) => noteFromFirestore(document.id, document.data() as Record<string, unknown>))
+  const collection = userCollection(db, safeUid, "coachingNotes");
+  const [recentSnapshot, indexedActiveSnapshot, legacyCheckpointSnapshot] = await Promise.all([
+    collection.orderBy("updatedAt", "desc").limit(20).get(),
+    collection.where("checkpointStatus", "==", "active").limit(20).get(),
+    // Historical notes predate the flat status field. Keep a bounded fallback
+    // so this read upgrade neither rewrites nor loses their active continuity.
+    collection.where("category", "==", "checkpoint").limit(100).get(),
+  ]);
+  const notes = recentSnapshot.docs
+    .map((document) => learningNoteFromFirestore(document.id, document.data() as Record<string, unknown>))
     .filter((note): note is LearningNoteView => note !== null);
-  const activeCheckpoint = notes.find((note) => note.category === "checkpoint" && note.checkpoint?.status === "active") ?? null;
+  const activeCandidates = new Map<string, LearningNoteView>();
+  for (const document of [...indexedActiveSnapshot.docs, ...legacyCheckpointSnapshot.docs]) {
+    const note = learningNoteFromFirestore(document.id, document.data() as Record<string, unknown>);
+    if (note) activeCandidates.set(note.noteId, note);
+  }
+  const activeByTrack = new Map<string, LearningNoteView>();
+  for (const note of activeCandidates.values()) {
+    if (note.category !== "checkpoint" || note.checkpoint?.status !== "active") continue;
+    const track = note.checkpoint.track ?? "coaching";
+    const previous = activeByTrack.get(track);
+    if (!previous || note.updatedAt > previous.updatedAt || (note.updatedAt === previous.updatedAt && note.noteId > previous.noteId)) {
+      activeByTrack.set(track, note);
+    }
+  }
+  const activeCheckpoint = [...activeByTrack.values()]
+    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || right.noteId.localeCompare(left.noteId))[0] ?? null;
   return { activeCheckpoint, notes: notes.slice(0, 5) };
 }
 

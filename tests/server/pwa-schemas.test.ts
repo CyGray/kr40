@@ -8,8 +8,14 @@ import {
   pwaEvidenceSchema,
   pwaExportQuerySchema,
   pwaLearningSessionSchema,
+  pwaFinishCoachingSessionSchema,
+  pwaGetListeningDrillSchema,
+  pwaKoreanExposureSchema,
+  pwaRecordCoachingTurnSchema,
+  pwaRecordListeningAttemptSchema,
   pwaReviewResultsSchema,
   pwaSnapshotQuerySchema,
+  pwaStartCoachingSessionSchema,
 } from "../../src/api/pwa-schemas";
 
 const timestamp = "2026-08-22T02:00:00.000Z";
@@ -113,6 +119,66 @@ test("PWA coach write schemas require idempotency and omit caller timestamp/sour
     idempotencyKey: "pwa-unscored-conversation-001",
     type: "guided_conversation",
     scores: {},
+  }).success, false);
+});
+
+test("PWA live-coaching schemas keep session timing, evidence, and listening observable", () => {
+  const start = pwaStartCoachingSessionSchema.safeParse({
+    idempotencyKey: "pwa-live-start-001",
+    targetDurationSec: 3_600,
+    mode: "mixed",
+  });
+  assert.equal(start.success, true);
+  assert.equal(pwaStartCoachingSessionSchema.safeParse({ ...start.data, timestamp }).success, false);
+
+  const turn = pwaRecordCoachingTurnSchema.safeParse({
+    idempotencyKey: "pwa-live-turn-001",
+    sessionId: "coach-session-001",
+    turnId: "coach-turn-001",
+    observations: [{
+      item: { type: "lexeme", korean: "마시다" },
+      evidence: {
+        type: "production_error",
+        elicitation: "free",
+        context: "free_narration",
+        errorCategory: "morphology",
+        producedForm: "마고",
+        targetForm: "마시고",
+      },
+    }],
+  });
+  assert.equal(turn.success, true);
+  assert.equal(pwaRecordCoachingTurnSchema.safeParse({ ...turn.data, mastery: 100 }).success, false);
+
+  const finish = pwaFinishCoachingSessionSchema.safeParse({
+    idempotencyKey: "pwa-live-finish-001",
+    sessionId: "coach-session-001",
+    outcome: "interrupted",
+    strandSeconds: { input: 0, study: 0, output: 0, fluency: 0 },
+  });
+  assert.equal(finish.success, true);
+  assert.equal(pwaFinishCoachingSessionSchema.safeParse({ ...finish.data, durationSec: 60 }).success, false);
+
+  assert.equal(pwaGetListeningDrillSchema.safeParse({ sessionId: "coach-session-001" }).success, true);
+  const listening = pwaRecordListeningAttemptSchema.safeParse({
+    idempotencyKey: "pwa-listening-attempt-001",
+    drillId: "drill-001",
+    phase: "gist",
+    correct: false,
+    replayCount: 1,
+    repairRequested: true,
+  });
+  assert.equal(listening.success, true);
+  assert.equal(pwaRecordListeningAttemptSchema.safeParse({ ...listening.data, transcript: "leak" }).success, false);
+
+  assert.equal(pwaKoreanExposureSchema.safeParse({
+    idempotencyKey: "pwa-exposure-001",
+    koreanExposure: 35,
+  }).success, true);
+  assert.equal(pwaKoreanExposureSchema.safeParse({
+    idempotencyKey: "pwa-exposure-002",
+    koreanExposure: "korean-first",
+    readiness: 100,
   }).success, false);
 });
 

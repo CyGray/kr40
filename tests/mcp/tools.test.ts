@@ -8,9 +8,15 @@ import {
   runRecordEvidenceBatch,
   runRecordLearningSession,
   runCompleteDailyActivity,
+  runFinishCoachingSession,
+  runGetActiveSession,
   runGetDueItems,
+  runGetListeningDrill,
+  runRecordCoachingTurn,
+  runRecordListeningAttempt,
   runRecordReviewResults,
   runSaveLearningNote,
+  runStartCoachingSession,
   runUpsertLanguageItems,
   type McpToolDependencies,
 } from "../../src/mcp/tools";
@@ -176,6 +182,98 @@ test("MCP write adapters force server UID, source, and timestamp for every write
       assert.equal(Object.hasOwn(input, "uid"), false);
       assert.equal(Object.hasOwn(input, "path"), false);
     }
+  } finally {
+    if (previousUid === undefined) delete process.env.KR40_USER_UID;
+    else process.env.KR40_USER_UID = previousUid;
+  }
+});
+
+test("compact live-coaching adapters own identity, timing metadata, and finish mapping", async () => {
+  const previousUid = process.env.KR40_USER_UID;
+  process.env.KR40_USER_UID = "mcp-live-coaching-user";
+  const captures: Array<{ operation: string; uid: string; input?: Record<string, unknown> }> = [];
+  const capture = (operation: string) => async (uid: string, input: Record<string, unknown>) => {
+    captures.push({ operation, uid, input });
+    return { operation, duplicate: false };
+  };
+  const dependencies = {
+    startCoachingSession: capture("start"),
+    getActiveSession: async (uid: string) => {
+      captures.push({ operation: "active", uid });
+      return { session: null, packet: null };
+    },
+    recordCoachingTurn: capture("turn"),
+    finishCoachingSession: capture("finish"),
+    getListeningDrill: async (uid: string, input: Record<string, unknown>) => {
+      captures.push({ operation: "drill", uid, input });
+      return { drillId: "drill-001", transcriptVisible: false };
+    },
+    recordListeningAttempt: capture("listening-attempt"),
+  } as unknown as McpToolDependencies;
+
+  try {
+    const responses = await Promise.all([
+      runStartCoachingSession({
+        idempotencyKey: "mcp-coach-start-001",
+        targetDurationSec: 3_600,
+        mode: "mixed",
+      }, dependencies),
+      runGetActiveSession({}, dependencies),
+      runRecordCoachingTurn({
+        idempotencyKey: "mcp-coach-turn-001",
+        sessionId: "coach-session-001",
+        turnId: "coach-turn-001",
+        observations: [{
+          item: { itemId: "day1-research" },
+          evidence: {
+            type: "production_error",
+            elicitation: "free",
+            context: "free_narration",
+            errorCategory: "morphology",
+            producedForm: "마고",
+            targetForm: "마시고",
+          },
+        }],
+      }, dependencies),
+      runFinishCoachingSession({
+        idempotencyKey: "mcp-coach-finish-001",
+        sessionId: "coach-session-001",
+        strandSeconds: { input: 600, study: 900, output: 1_500, fluency: 600 },
+        metrics: { continuousKoreanSec: 90, repairAttempts: 1, successfulRepairs: 1 },
+      }, dependencies),
+      runGetListeningDrill({ sessionId: "coach-session-001" }, dependencies),
+      runRecordListeningAttempt({
+        idempotencyKey: "mcp-listening-attempt-001",
+        drillId: "drill-001",
+        sessionId: "coach-session-001",
+        phase: "gist",
+        correct: true,
+        replayCount: 0,
+      }, dependencies),
+    ]);
+    assert.equal(responses.every((response) => response.isError === undefined), true);
+    assert.deepEqual(captures.map((capture) => capture.operation).sort(), [
+      "active",
+      "drill",
+      "finish",
+      "listening-attempt",
+      "start",
+      "turn",
+    ]);
+    for (const captureEntry of captures) {
+      assert.equal(captureEntry.uid, "mcp-live-coaching-user");
+      if (!captureEntry.input) continue;
+      assert.equal(Object.hasOwn(captureEntry.input, "uid"), false);
+      assert.equal(Object.hasOwn(captureEntry.input, "path"), false);
+    }
+    for (const operation of ["start", "turn", "finish", "listening-attempt"]) {
+      const input = captures.find((entry) => entry.operation === operation)?.input;
+      assert.equal(input?.source, "chatgpt_mcp");
+      assert.equal(typeof input?.timestamp, "string");
+    }
+    const finish = captures.find((entry) => entry.operation === "finish")?.input;
+    assert.equal(finish?.status, "finished");
+    assert.equal((finish?.metrics as { continuousKoreanSeconds?: number }).continuousKoreanSeconds, 90);
   } finally {
     if (previousUid === undefined) delete process.env.KR40_USER_UID;
     else process.env.KR40_USER_UID = previousUid;

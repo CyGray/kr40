@@ -17,7 +17,7 @@ import {
   todayDateKey,
   userCollection,
 } from "./paths";
-import { applyEvidenceToProgress, evidenceResultForType } from "../../domain/mastery";
+import { applyEvidenceToProgress, evidenceOutcomeFor } from "../../domain/mastery";
 import {
   FOUR_STRANDS,
   FULL_DAY_TARGET_MINUTES,
@@ -51,12 +51,16 @@ import {
 } from "./checkpoints";
 import {
   ALL_SKILLS,
+  EvidenceContext,
+  EvidenceElicitation,
+  EvidenceErrorCategory,
   EvidenceResult,
   EvidenceType,
   FourStrand,
   SessionType,
   Skill,
   type Evidence,
+  type EvidenceSupportLevel,
   type EvidenceResult as EvidenceResultType,
   type EvidenceType as EvidenceTypeValue,
   type ItemProgress,
@@ -123,6 +127,7 @@ export type LearningSnapshot = {
   nextBestAction: FirestoreMap;
   momentum?: LearnerSummary["momentum"];
   productiveCounts?: LearnerSummary["productiveCounts"];
+  fragileItems?: LearnerSummary["fragileItems"];
   /** Bounded durable coaching continuity, never an input to projections. */
   coaching?: {
     activeCheckpoint: LearningNoteView | null;
@@ -203,6 +208,15 @@ export type EvidenceInput = {
   timestamp: string;
   sessionId?: string;
   notes?: string;
+  /** Observable retrieval conditions; never caller-supplied derived state. */
+  elicitation?: EvidenceElicitation;
+  supportLevel?: EvidenceSupportLevel;
+  context?: EvidenceContext;
+  selfCorrected?: boolean;
+  errorCategory?: EvidenceErrorCategory;
+  producedForm?: string;
+  targetForm?: string;
+  correctionLatencyMs?: number;
 };
 
 export type RecordSessionResult = {
@@ -322,15 +336,31 @@ function minutesForStrand(log: FirestoreMap | null, strand: StrandKey): number {
   return boundedInteger(nested ?? directMinutes, 0, 1_440);
 }
 
-function activityForStrand(plan: FirestoreMap | null, strand: StrandKey): FirestoreMap {
+function activityForStrand(
+  plan: FirestoreMap | null,
+  strand: StrandKey,
+  completedActivityIds: ReadonlySet<string> = new Set(),
+  completedMinutes = 0,
+): FirestoreMap {
   const activities = plan && Array.isArray(plan.activities) ? plan.activities : [];
   const stored = activities.find((activity) => isRecord(activity) && activity.strand === strand);
-  return {
+  const activity: FirestoreMap = {
     ...BASELINE_ACTIVITIES[strand],
     ...(isRecord(stored) ? stored : {}),
     strand,
     targetMinutes: STRAND_TARGET_MINUTES[strand],
     minimumMinutes: STRAND_MINIMUM_MINUTES[strand],
+  };
+  const activityId = typeof activity.id === "string" ? activity.id : undefined;
+  const markedComplete = activityId !== undefined && completionMatchesActivity(activityId, completedActivityIds);
+  const status = markedComplete || completedMinutes >= STRAND_TARGET_MINUTES[strand]
+    ? "completed"
+    : completedMinutes > 0
+      ? "in_progress"
+      : activity.status;
+  return {
+    ...activity,
+    ...(status ? { status } : {}),
   };
 }
 
@@ -377,6 +407,7 @@ function normalizeExecutionPlan(
   mode: "full" | "minimum",
   fallback?: TodayExecutionPlan,
   completedActivityIds: ReadonlySet<string> = new Set(),
+  completedMinutes: Partial<StrandMinutes> = {},
 ): TodayExecutionPlan {
   const nestedKey = mode === "full" ? "fullPlan" : "minimumPlan";
   const nested = plan && isRecord(plan[nestedKey]) ? plan[nestedKey] as FirestoreMap : undefined;
@@ -387,9 +418,15 @@ function normalizeExecutionPlan(
   const normalizedActivities = FOUR_STRANDS.map((strand) => {
     const candidate = activities.find((activity) => isRecord(activity) && activity.strand === strand);
     const normalized = normalizeExecutionActivity(candidate, strand, mode);
-    return completionMatchesActivity(normalized.id, completedActivityIds)
+    const targetMinutes = typeof normalized.targetMinutes === "number" ? normalized.targetMinutes : STRAND_TARGET_MINUTES[strand];
+    const complete = completionMatchesActivity(normalized.id, completedActivityIds) ||
+      (completedMinutes[strand] ?? 0) >= targetMinutes;
+    const inProgress = (completedMinutes[strand] ?? 0) > 0;
+    return complete
       ? { ...normalized, status: "completed" }
-      : normalized;
+      : inProgress
+        ? { ...normalized, status: "in_progress" }
+        : normalized;
   });
   return {
     ...(source ?? {}),
@@ -415,8 +452,8 @@ function normalizeTodayPlan(
   // there is an actual study date, expose only the baseline execution shape.
   const executionPlan = mission.isDayZero ? null : plan;
   const completed = new Set(completedActivityIds);
-  const fullPlan = normalizeExecutionPlan(executionPlan, "full", undefined, completed);
-  const minimumPlan = normalizeExecutionPlan(executionPlan, "minimum", fullPlan, completed);
+  const fullPlan = normalizeExecutionPlan(executionPlan, "full", undefined, completed, minutes);
+  const minimumPlan = normalizeExecutionPlan(executionPlan, "minimum", fullPlan, completed, minutes);
   return {
     date,
     day: mission.actualStudyDay,
@@ -436,7 +473,7 @@ function normalizeTodayPlan(
       targetMinutes: STRAND_TARGET_MINUTES[strand],
       minimumMinutes: STRAND_MINIMUM_MINUTES[strand],
       completedMinutes: minutes[strand],
-      activity: activityForStrand(fullPlan, strand),
+      activity: activityForStrand(fullPlan, strand, completed, minutes[strand]),
     })),
   };
 }
@@ -494,9 +531,34 @@ function assertEvidenceValues(input: EvidenceInput): void {
   if (input.result !== undefined && !Object.values(EvidenceResult).includes(input.result)) {
     throw new Error("Invalid evidence result");
   }
-  if (input.result !== undefined && input.result !== evidenceResultForType(input.type)) {
+  const effectiveResult = evidenceOutcomeFor({
+    id: "validation",
+    type: input.type,
+    source: input.source,
+    createdAt: "1970-01-01T00:00:00.000Z",
+    ...(input.result ? { result: input.result } : {}),
+    ...(input.errorCategory ? { errorCategory: input.errorCategory } : {}),
+  });
+  if (input.result !== undefined && input.result !== effectiveResult) {
     throw new Error("Invalid evidence result for type");
   }
+  if (input.elicitation !== undefined && !Object.values(EvidenceElicitation).includes(input.elicitation)) throw new Error("Invalid elicitation");
+  if (input.supportLevel !== undefined && (!Number.isInteger(input.supportLevel) || input.supportLevel < 0 || input.supportLevel > 3)) {
+    throw new Error("Invalid supportLevel");
+  }
+  if (input.context !== undefined && !Object.values(EvidenceContext).includes(input.context)) throw new Error("Invalid context");
+  if (input.selfCorrected !== undefined && typeof input.selfCorrected !== "boolean") throw new Error("Invalid selfCorrected");
+  if (input.errorCategory !== undefined && !Object.values(EvidenceErrorCategory).includes(input.errorCategory)) throw new Error("Invalid errorCategory");
+  if (input.errorCategory !== undefined && input.type !== EvidenceType.PRODUCTION_ERROR) throw new Error("errorCategory only applies to production_error");
+  for (const [field, value] of [["producedForm", input.producedForm], ["targetForm", input.targetForm]] as const) {
+    if (value !== undefined && (typeof value !== "string" || value.length > 500 || /[\u0000-\u001f\u007f]/.test(value))) {
+      throw new Error(`Invalid ${field}`);
+    }
+  }
+  if (input.correctionLatencyMs !== undefined && (!Number.isInteger(input.correctionLatencyMs) || input.correctionLatencyMs < 0 || input.correctionLatencyMs > 600_000)) {
+    throw new Error("Invalid correctionLatencyMs");
+  }
+  if (input.correctionLatencyMs !== undefined && input.selfCorrected !== true) throw new Error("correctionLatencyMs requires selfCorrected");
 }
 
 function idempotencyKey(value: string): string {
@@ -522,7 +584,7 @@ function idempotencyConflict(message = "Idempotency key payload conflict"): neve
 
 function progressForFirestore(progress: ItemProgress): FirestoreMap {
   const result = progressToFirestore(progress) as FirestoreMap;
-  for (const field of ["createdAt", "updatedAt", "dueAt", "lastEvidenceAt"] as const) {
+  for (const field of ["createdAt", "updatedAt", "dueAt", "lastEvidenceAt", "lastSuccessfulAt", "lastFailureAt"] as const) {
     if (typeof result[field] === "string") result[field] = parseTimestamp(result[field] as string);
     if (result[field] === undefined) delete result[field];
   }
@@ -566,6 +628,22 @@ function evidenceFromFirestore(data: FirestoreMap): Evidence | null {
     ...(stringValue(data.sessionId) ? { sessionId: stringValue(data.sessionId) } : {}),
     ...(stringValue(data.notes) ? { notes: stringValue(data.notes) } : {}),
     ...(stringValue(data.idempotencyKey) ? { idempotencyKey: stringValue(data.idempotencyKey) } : {}),
+    ...(typeof data.elicitation === "string" && Object.values(EvidenceElicitation).includes(data.elicitation as EvidenceElicitation)
+      ? { elicitation: data.elicitation as EvidenceElicitation }
+      : {}),
+    ...(typeof data.supportLevel === "number" && Number.isInteger(data.supportLevel) && data.supportLevel >= 0 && data.supportLevel <= 3
+      ? { supportLevel: data.supportLevel as EvidenceSupportLevel }
+      : {}),
+    ...(typeof data.context === "string" && Object.values(EvidenceContext).includes(data.context as EvidenceContext)
+      ? { context: data.context as EvidenceContext }
+      : {}),
+    ...(typeof data.selfCorrected === "boolean" ? { selfCorrected: data.selfCorrected } : {}),
+    ...(typeof data.errorCategory === "string" && Object.values(EvidenceErrorCategory).includes(data.errorCategory as EvidenceErrorCategory)
+      ? { errorCategory: data.errorCategory as EvidenceErrorCategory }
+      : {}),
+    ...(typeof data.producedForm === "string" ? { producedForm: data.producedForm } : {}),
+    ...(typeof data.targetForm === "string" ? { targetForm: data.targetForm } : {}),
+    ...(typeof data.correctionLatencyMs === "number" ? { correctionLatencyMs: data.correctionLatencyMs } : {}),
   };
   return evidence;
 }
@@ -578,22 +656,47 @@ function sessionFromFirestore(data: FirestoreMap): LearningSession | null {
   const endedAt = stringValue(data.endedAt);
   const strand = stringValue(data.strand);
   const durationSec = typeof data.durationSec === "number" ? data.durationSec : 0;
-  if (!id || typeof type !== "string" || typeof source !== "string" || !startedAt || durationSec <= 0) {
+  const isCoachingSession = data.coachingSession === true || data.sessionKind === "coaching";
+  // An open coaching session is a timer, not a completed learning event. It
+  // must not increment session counts or strand minutes until finish commits.
+  if (isCoachingSession && data.status === "active") return null;
+  if (!id || typeof type !== "string" || typeof source !== "string" || !startedAt || (durationSec <= 0 && !isCoachingSession)) {
     return null;
   }
+  const nestedMetrics = isRecord(data.metrics) ? data.metrics : {};
+  const metricNumber = (key: string): number | undefined =>
+    typeof data[key] === "number"
+      ? data[key] as number
+      : typeof nestedMetrics[key] === "number"
+        ? nestedMetrics[key] as number
+        : undefined;
+  const metricStrings = (key: string): string[] | undefined =>
+    Array.isArray(data[key]) ? stringArray(data[key])
+      : Array.isArray(nestedMetrics[key]) ? stringArray(nestedMetrics[key])
+        : undefined;
+  const continuousKoreanSeconds = metricNumber("continuousKoreanSeconds") ?? metricNumber("continuousKoreanSec");
+  const clausesObserved = metricNumber("clausesObserved") ?? metricNumber("clauses");
   const metrics = {
     durationSec,
-    ...(typeof data.koreanRatio === "number" ? { koreanRatio: data.koreanRatio } : {}),
-    ...(typeof data.englishEscapes === "number" ? { englishEscapes: data.englishEscapes } : {}),
-    ...(typeof data.repairAttempts === "number" ? { repairAttempts: data.repairAttempts } : {}),
-    ...(typeof data.successfulRepairs === "number" ? { successfulRepairs: data.successfulRepairs } : {}),
-    ...(typeof data.newItemsEncountered === "number" ? { newItemsEncountered: data.newItemsEncountered } : {}),
-    ...(typeof data.productiveItemsObserved === "number" ? { productiveItemsObserved: data.productiveItemsObserved } : {}),
-    ...(typeof data.responseLatencyMs === "number" ? { responseLatencyMs: data.responseLatencyMs } : {}),
-    ...(typeof data.comprehensionSuccesses === "number" ? { comprehensionSuccesses: data.comprehensionSuccesses } : {}),
-    ...(typeof data.comprehensionAttempts === "number" ? { comprehensionAttempts: data.comprehensionAttempts } : {}),
-    ...(Array.isArray(data.weakGrammar) ? { weakGrammar: stringArray(data.weakGrammar) } : {}),
-    ...(Array.isArray(data.strengths) ? { strengths: stringArray(data.strengths) } : {}),
+    ...(metricNumber("koreanRatio") !== undefined ? { koreanRatio: metricNumber("koreanRatio") } : {}),
+    ...(metricNumber("englishEscapes") !== undefined ? { englishEscapes: metricNumber("englishEscapes") } : {}),
+    ...(metricNumber("repairAttempts") !== undefined ? { repairAttempts: metricNumber("repairAttempts") } : {}),
+    ...(metricNumber("successfulRepairs") !== undefined ? { successfulRepairs: metricNumber("successfulRepairs") } : {}),
+    ...(metricNumber("newItemsEncountered") !== undefined ? { newItemsEncountered: metricNumber("newItemsEncountered") } : {}),
+    ...(metricNumber("productiveItemsObserved") !== undefined ? { productiveItemsObserved: metricNumber("productiveItemsObserved") } : {}),
+    ...(metricNumber("responseLatencyMs") !== undefined ? { responseLatencyMs: metricNumber("responseLatencyMs") } : {}),
+    ...(metricNumber("comprehensionSuccesses") !== undefined ? { comprehensionSuccesses: metricNumber("comprehensionSuccesses") } : {}),
+    ...(metricNumber("comprehensionAttempts") !== undefined ? { comprehensionAttempts: metricNumber("comprehensionAttempts") } : {}),
+    ...(metricNumber("selfCorrections") !== undefined ? { selfCorrections: metricNumber("selfCorrections") } : {}),
+    ...(continuousKoreanSeconds !== undefined
+      ? { continuousKoreanSeconds }
+      : {}),
+    ...(clausesObserved !== undefined
+      ? { clausesObserved }
+      : {}),
+    ...(metricStrings("weakGrammar") ? { weakGrammar: metricStrings("weakGrammar") } : {}),
+    ...(metricStrings("strengths") ? { strengths: metricStrings("strengths") } : {}),
+    ...(isRecord(data.strandSeconds) ? { strandSeconds: data.strandSeconds } : {}),
   };
   return {
     id,
@@ -849,6 +952,53 @@ function progressFromDurableEvidence(
   });
 }
 
+type SessionStrandSeconds = Partial<Record<StrandKey, number>>;
+
+function sessionStrandSeconds(session: LearningSession): SessionStrandSeconds | undefined {
+  const metrics = session.metrics as (Record<string, unknown> | undefined);
+  const breakdown = metrics?.strandSeconds;
+  if (!isRecord(breakdown)) return undefined;
+  const result: SessionStrandSeconds = {};
+  for (const strand of FOUR_STRANDS) {
+    const value = breakdown[strand];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) result[strand] = value;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+/** Convert one authoritative session duration into whole minutes by strand. */
+function projectSessionStrandMinutes(session: LearningSession): StrandMinutes {
+  const durationSec = Math.max(0, Number(session.metrics?.durationSec ?? 0));
+  const requested = sessionStrandSeconds(session);
+  if (!requested) {
+    const minutes = { input: 0, study: 0, output: 0, fluency: 0 } as StrandMinutes;
+    minutes[session.strand ?? FourStrand.OUTPUT] = projectSessionMinutes(durationSec);
+    return minutes;
+  }
+  const rawTotal = FOUR_STRANDS.reduce((sum, strand) => sum + Math.max(0, requested[strand] ?? 0), 0);
+  const scale = rawTotal > durationSec && rawTotal > 0 ? durationSec / rawTotal : 1;
+  const seconds = Object.fromEntries(
+    FOUR_STRANDS.map((strand) => [strand, Math.max(0, (requested[strand] ?? 0) * scale)]),
+  ) as unknown as StrandMinutes;
+  const minutes = Object.fromEntries(
+    FOUR_STRANDS.map((strand) => [strand, Math.floor(seconds[strand] / 60)]),
+  ) as unknown as StrandMinutes;
+  const projectedTotal = projectSessionMinutes(durationSec);
+  let remainder = Math.max(0, projectedTotal - FOUR_STRANDS.reduce((sum, strand) => sum + minutes[strand], 0));
+  const preferred = session.strand ?? FourStrand.OUTPUT;
+  const ranked = [...FOUR_STRANDS].sort((left, right) => {
+    if (left === preferred) return -1;
+    if (right === preferred) return 1;
+    return (seconds[right] % 60) - (seconds[left] % 60) || left.localeCompare(right);
+  });
+  for (const strand of ranked) {
+    if (remainder <= 0) break;
+    minutes[strand] += 1;
+    remainder -= 1;
+  }
+  return minutes;
+}
+
 function dailyLogsFromDurableActivity(
   input: Pick<LearnerProjectionInput, "sessions" | "evidence"> & {
     baselineEvidenceIds?: readonly string[];
@@ -885,8 +1035,8 @@ function dailyLogsFromDurableActivity(
     const minutesByStrand: StrandMinutes = { input: 0, study: 0, output: 0, fluency: 0 };
     const sessionIds = new Set<string>();
     for (const session of sessionByDate.get(date) ?? []) {
-      const strand = session.strand ?? FourStrand.OUTPUT;
-      minutesByStrand[strand] += projectSessionMinutes(session.metrics?.durationSec ?? 0);
+      const sessionMinutes = projectSessionStrandMinutes(session);
+      for (const strand of FOUR_STRANDS) minutesByStrand[strand] += sessionMinutes[strand];
       sessionIds.add(session.id);
     }
     const completed = FOUR_STRANDS.every(
@@ -1100,6 +1250,7 @@ export async function rebuildLearnerSummary(
     await summaryRef(firestore, uid).set(summaryPayload);
   }
   if (!historicalCutoff && !mission.isDayZero) {
+    const completedActivityIds = await getCompletedActivityIds(uid, currentDate, firestore);
     await persistCurrentDailyPlan(uid, firestore, {
       date: currentDate,
       asOf: input.asOf,
@@ -1112,6 +1263,7 @@ export async function rebuildLearnerSummary(
       today: derivedDailyLogs.find((log) => log.date === currentDate)?.minutesByStrand,
       recentSessions: input.sessions,
       recentEvidence: input.evidence,
+      completedActivityIds,
     });
   }
   // Rebuild may replay an old event stream. Historical replay leaves all
@@ -1182,6 +1334,9 @@ function learningSnapshotFromData(
   const updatedAt = typeof summaryData?.updatedAt === "string" ? summaryData.updatedAt : undefined;
   const readinessKnown = summaryData?.readinessKnown === true || (!summaryData?.version && hasScores);
   const readinessConfidence = finiteNumber(summaryData?.readinessConfidence);
+  const fragileItems = Array.isArray(summaryData?.fragileItems)
+    ? summaryData.fragileItems.filter((value): value is Record<string, unknown> => isRecord(value)).slice(0, 20)
+    : undefined;
 
   return {
     date,
@@ -1215,6 +1370,7 @@ function learningSnapshotFromData(
     ...(isRecord(summaryData?.productiveCounts)
       ? { productiveCounts: summaryData.productiveCounts as unknown as LearnerSummary["productiveCounts"] }
       : {}),
+    ...(fragileItems ? { fragileItems: fragileItems as unknown as NonNullable<LearnerSummary["fragileItems"]> } : {}),
     ...(Array.isArray(summaryData?.readinessBreakdown)
       ? { readinessBreakdown: summaryData.readinessBreakdown as LearnerSummary["readinessBreakdown"] }
       : {}),
@@ -1282,6 +1438,7 @@ async function getHistoricalLearningSnapshot(
   const mission = missionTimelineForInput(input);
   const planDay = planDayForMission(mission);
   const stored = await readSnapshotData(firestore, uid, date);
+  const completedActivityIds = await getCompletedActivityIds(uid, date, firestore);
   const storedSummaryDate = stringValue(stored.summaryData?.updatedAt);
   const storedSummaryIsForAnotherDate = Boolean(
     storedSummaryDate && missionDateFor(storedSummaryDate) !== date,
@@ -1290,7 +1447,14 @@ async function getHistoricalLearningSnapshot(
     // No event stream means seeded/legacy summary is only available truth.
     // Keep this narrow fallback; once durable activity exists, derive cutoff
     // state below instead of mixing a current summary with a past plan.
-    return learningSnapshotFromData(date, stored.summaryData, stored.planData, stored.logData, mission);
+    return learningSnapshotFromData(
+      date,
+      stored.summaryData,
+      stored.planData,
+      stored.logData,
+      mission,
+      completedActivityIds,
+    );
   }
 
   const derivedProgress = progressFromDurableEvidence(input);
@@ -1324,6 +1488,7 @@ async function getHistoricalLearningSnapshot(
     recentDailyLogs: derivedDailyLogs,
     recentSessions: input.sessions,
     recentEvidence: input.evidence,
+    completedActivityIds,
   });
   const derivedLog = derivedDailyLogs.find((log) => log.date === date);
   return learningSnapshotFromData(
@@ -1332,6 +1497,7 @@ async function getHistoricalLearningSnapshot(
     transientPlan as unknown as FirestoreMap,
     derivedLog ? ({ ...derivedLog } as unknown as FirestoreMap) : null,
     mission,
+    completedActivityIds,
   );
 }
 
@@ -1577,7 +1743,14 @@ export async function recordEvidence(
   const resolvedSessionId = sessionId(input.sessionId);
   const timestamp = validateOccurredAt(input.timestamp);
   const timestampValue = parseTimestamp(timestamp);
-  const result = evidenceResultForType(input.type);
+  const result = evidenceOutcomeFor({
+    id: "pending",
+    type: input.type,
+    source: input.source,
+    createdAt: timestamp,
+    ...(input.result ? { result: input.result } : {}),
+    ...(input.errorCategory ? { errorCategory: input.errorCategory } : {}),
+  });
   if (input.confidence !== undefined) ratio(input.confidence, "confidence");
   if (input.latencyMs !== undefined) nonNegativeInteger(input.latencyMs, "latencyMs", 600_000);
   if (input.notes !== undefined && input.notes.length > 2_000) throw new Error("Invalid notes");
@@ -1590,6 +1763,14 @@ export async function recordEvidence(
     result,
     confidence: input.confidence,
     latencyMs: input.latencyMs,
+    elicitation: input.elicitation,
+    supportLevel: input.supportLevel,
+    context: input.context,
+    selfCorrected: input.selfCorrected,
+    errorCategory: input.errorCategory,
+    producedForm: input.producedForm,
+    targetForm: input.targetForm,
+    correctionLatencyMs: input.correctionLatencyMs,
     source: input.source,
     sessionId: resolvedSessionId,
     notes: input.notes,
@@ -1637,8 +1818,19 @@ export async function recordEvidence(
       createdAt: Timestamp.fromDate(new Date(recordedAt)),
       sessionId: resolvedSessionId,
       notes: input.notes,
+      elicitation: input.elicitation,
+      supportLevel: input.supportLevel,
+      context: input.context,
+      selfCorrected: input.selfCorrected,
+      errorCategory: input.errorCategory,
+      producedForm: input.producedForm,
+      targetForm: input.targetForm,
+      correctionLatencyMs: input.correctionLatencyMs,
     };
-    for (const field of ["itemId", "confidence", "latencyMs", "sessionId", "notes"] as const) {
+    for (const field of [
+      "itemId", "confidence", "latencyMs", "sessionId", "notes", "elicitation", "supportLevel", "context",
+      "selfCorrected", "errorCategory", "producedForm", "targetForm", "correctionLatencyMs",
+    ] as const) {
       if (evidenceData[field] === undefined) delete evidenceData[field];
     }
 
@@ -1658,6 +1850,14 @@ export async function recordEvidence(
         source: input.source,
         sessionId: resolvedSessionId,
         notes: input.notes,
+        elicitation: input.elicitation,
+        supportLevel: input.supportLevel,
+        context: input.context,
+        selfCorrected: input.selfCorrected,
+        errorCategory: input.errorCategory,
+        producedForm: input.producedForm,
+        targetForm: input.targetForm,
+        correctionLatencyMs: input.correctionLatencyMs,
         idempotencyKey: key,
         createdAt: timestamp,
       };

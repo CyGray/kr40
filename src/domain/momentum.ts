@@ -36,6 +36,40 @@ function sessionMinutes(session: LearningSession): number {
   return durationSec > 0 ? Math.max(1, Math.round(durationSec / 60)) : 0;
 }
 
+function sessionMinutesByStrand(session: LearningSession): StrandMinutes {
+  const totalSeconds = Math.max(0, session.metrics?.durationSec ?? 0);
+  const metrics = session.metrics as Record<string, unknown> | undefined;
+  const breakdown = metrics?.strandSeconds;
+  const minutes = emptyMinutes();
+  if (!breakdown || typeof breakdown !== "object" || Array.isArray(breakdown)) {
+    minutes[session.strand ?? "output"] = sessionMinutes(session);
+    return minutes;
+  }
+  const seconds = Object.fromEntries(
+    FOUR_STRANDS.map((strand) => {
+      const value = (breakdown as Record<string, unknown>)[strand];
+      return [strand, typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0];
+    }),
+  ) as unknown as StrandMinutes;
+  const rawTotal = FOUR_STRANDS.reduce((sum, strand) => sum + seconds[strand], 0);
+  if (rawTotal > totalSeconds && rawTotal > 0) {
+    const scale = totalSeconds / rawTotal;
+    for (const strand of FOUR_STRANDS) seconds[strand] *= scale;
+  }
+  for (const strand of FOUR_STRANDS) minutes[strand] = Math.floor(seconds[strand] / 60);
+  let remainder = Math.max(0, sessionMinutes(session) - FOUR_STRANDS.reduce((sum, strand) => sum + minutes[strand], 0));
+  const preferred = session.strand ?? "output";
+  const ranked = [...FOUR_STRANDS].sort((left, right) =>
+    (left === preferred ? -1 : right === preferred ? 1 : 0) ||
+    (seconds[right] % 60) - (seconds[left] % 60) || left.localeCompare(right));
+  for (const strand of ranked) {
+    if (remainder <= 0) break;
+    minutes[strand] += 1;
+    remainder -= 1;
+  }
+  return minutes;
+}
+
 function inWindow(date: string, start: string, end: string): boolean {
   return date >= start && date <= end;
 }
@@ -64,7 +98,8 @@ export function deriveSevenDayMomentum(input: MomentumInput): MomentumSummary {
     if (!inWindow(date, start, end)) continue;
     const minutes = sessionMinutes(session);
     if (minutes <= 0) continue;
-    byStrand[session.strand ?? "output"] += minutes;
+    const sessionStrands = sessionMinutesByStrand(session);
+    for (const strand of FOUR_STRANDS) byStrand[strand] += sessionStrands[strand];
     activeDates.add(date);
   }
 

@@ -4,7 +4,12 @@ import { connectFirestoreEmulator, type Firestore } from "firebase/firestore";
 
 import type {
   PwaEvidenceInput,
+  PwaFinishCoachingSessionInput,
+  PwaKoreanExposureInput,
   PwaLearningSessionInput,
+  PwaRecordCoachingTurnInput,
+  PwaRecordListeningAttemptInput,
+  PwaStartCoachingSessionInput,
 } from "../../api/pwa-schemas";
 import type {
   LearningSnapshot,
@@ -55,6 +60,18 @@ export type PwaEvidenceRequest = Omit<
   "idempotencyKey"
 > &
   Partial<Pick<PwaEvidenceInput, "idempotencyKey">>;
+
+export type PwaStartCoachingSessionRequest = Omit<PwaStartCoachingSessionInput, "idempotencyKey"> &
+  Partial<Pick<PwaStartCoachingSessionInput, "idempotencyKey">>;
+export type PwaRecordCoachingTurnRequest = Omit<PwaRecordCoachingTurnInput, "idempotencyKey"> &
+  Partial<Pick<PwaRecordCoachingTurnInput, "idempotencyKey">>;
+export type PwaFinishCoachingSessionRequest = Omit<PwaFinishCoachingSessionInput, "idempotencyKey"> &
+  Partial<Pick<PwaFinishCoachingSessionInput, "idempotencyKey">>;
+export type PwaRecordListeningAttemptRequest = Omit<PwaRecordListeningAttemptInput, "idempotencyKey"> &
+  Partial<Pick<PwaRecordListeningAttemptInput, "idempotencyKey">>;
+export type PwaKoreanExposureRequest = Omit<PwaKoreanExposureInput, "idempotencyKey"> &
+  Partial<Pick<PwaKoreanExposureInput, "idempotencyKey">>;
+export type PwaLiveCoachingResponse = Record<string, unknown>;
 
 export type PwaReviewResultsRequest = Omit<
   ReviewResultsInput,
@@ -215,6 +232,88 @@ export async function recordPwaEvidence(input: PwaEvidenceRequest): Promise<Reco
   );
 }
 
+/** Preferred authenticated live-coaching API surface; server owns all timing. */
+export async function startPwaCoachingSession(input: PwaStartCoachingSessionRequest): Promise<PwaLiveCoachingResponse> {
+  const body: PwaStartCoachingSessionInput = {
+    ...withoutServerOwnedFields(input),
+    idempotencyKey: input.idempotencyKey ?? generatedIdempotencyKey("pwa-coaching-start"),
+  };
+  return authenticatedJson<PwaLiveCoachingResponse>(
+    "/api/learning/coaching/start",
+    { method: "POST", body: JSON.stringify(body) },
+    "KR40 coaching session could not be started",
+  );
+}
+
+export async function fetchPwaActiveCoachingSession(): Promise<PwaLiveCoachingResponse> {
+  return authenticatedJson<PwaLiveCoachingResponse>(
+    "/api/learning/coaching/active",
+    { method: "GET" },
+    "KR40 active coaching session unavailable",
+  );
+}
+
+export async function recordPwaCoachingTurn(input: PwaRecordCoachingTurnRequest): Promise<PwaLiveCoachingResponse> {
+  const body: PwaRecordCoachingTurnInput = {
+    ...withoutServerOwnedFields(input),
+    idempotencyKey: input.idempotencyKey ?? generatedIdempotencyKey("pwa-coaching-turn"),
+  };
+  return authenticatedJson<PwaLiveCoachingResponse>(
+    "/api/learning/coaching/turn",
+    { method: "POST", body: JSON.stringify(body) },
+    "KR40 coaching turn could not be recorded",
+  );
+}
+
+export async function finishPwaCoachingSession(input: PwaFinishCoachingSessionRequest): Promise<PwaLiveCoachingResponse> {
+  const body: PwaFinishCoachingSessionInput = {
+    ...withoutServerOwnedFields(input),
+    idempotencyKey: input.idempotencyKey ?? generatedIdempotencyKey("pwa-coaching-finish"),
+  };
+  return authenticatedJson<PwaLiveCoachingResponse>(
+    "/api/learning/coaching/finish",
+    { method: "POST", body: JSON.stringify(body) },
+    "KR40 coaching session could not be finished",
+  );
+}
+
+export async function savePwaKoreanExposurePreference(input: PwaKoreanExposureRequest): Promise<PwaLiveCoachingResponse> {
+  const body: PwaKoreanExposureInput = {
+    ...withoutServerOwnedFields(input),
+    idempotencyKey: input.idempotencyKey ?? generatedIdempotencyKey("pwa-korean-exposure"),
+  };
+  return authenticatedJson<PwaLiveCoachingResponse>(
+    "/api/learning/coaching/exposure",
+    { method: "POST", body: JSON.stringify(body) },
+    "KR40 Korean exposure preference could not be saved",
+  );
+}
+
+export async function getPwaListeningDrill(query: { sessionId?: string; scenarioId?: string; targetDurationSec?: number } = {}): Promise<PwaLiveCoachingResponse> {
+  const params = new URLSearchParams();
+  if (query.sessionId) params.set("sessionId", query.sessionId);
+  if (query.scenarioId) params.set("scenarioId", query.scenarioId);
+  if (query.targetDurationSec !== undefined) params.set("targetDurationSec", String(query.targetDurationSec));
+  const suffix = params.size ? `?${params.toString()}` : "";
+  return authenticatedJson<PwaLiveCoachingResponse>(
+    `/api/learning/listening/drill${suffix}`,
+    { method: "GET" },
+    "KR40 listening drill unavailable",
+  );
+}
+
+export async function recordPwaListeningAttempt(input: PwaRecordListeningAttemptRequest): Promise<PwaLiveCoachingResponse> {
+  const body: PwaRecordListeningAttemptInput = {
+    ...withoutServerOwnedFields(input),
+    idempotencyKey: input.idempotencyKey ?? generatedIdempotencyKey("pwa-listening-attempt"),
+  };
+  return authenticatedJson<PwaLiveCoachingResponse>(
+    "/api/learning/listening/attempt",
+    { method: "POST", body: JSON.stringify(body) },
+    "KR40 listening attempt could not be recorded",
+  );
+}
+
 export async function fetchLearningWorkspace(date?: string): Promise<PwaLearnerWorkspace> {
   const query = date ? `?date=${encodeURIComponent(date)}` : "";
   return authenticatedJson<PwaLearnerWorkspace>(
@@ -298,3 +397,9 @@ export const recordConversationAssessment = recordPwaConversationAssessment;
 export const recordBossBattle = recordPwaBossBattle;
 export const saveConferenceContext = savePwaConferenceContext;
 export const exportLearnerData = exportPwaLearnerData;
+export const startCoachingSession = startPwaCoachingSession;
+export const getActiveCoachingSession = fetchPwaActiveCoachingSession;
+export const recordCoachingTurn = recordPwaCoachingTurn;
+export const finishCoachingSession = finishPwaCoachingSession;
+export const getListeningDrill = getPwaListeningDrill;
+export const recordListeningAttempt = recordPwaListeningAttempt;

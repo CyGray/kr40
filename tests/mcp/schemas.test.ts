@@ -5,14 +5,19 @@ import {
   getDueItemsSchema,
   getLearningSnapshotSchema,
   completeDailyActivitySchema,
+  finishCoachingSessionSchema,
+  getListeningDrillSchema,
   recordBossBattleSchema,
+  recordCoachingTurnSchema,
   recordConversationAssessmentSchema,
   recordEvidenceSchema,
   recordEvidenceBatchSchema,
+  recordListeningAttemptSchema,
   recordLearningSessionSchema,
   recordReviewResultsSchema,
   searchLanguageItemsSchema,
   saveLearningNoteSchema,
+  startCoachingSessionSchema,
   upsertLanguageItemsSchema,
 } from "../../src/mcp/schemas";
 
@@ -259,5 +264,90 @@ test("MCP schemas reject arbitrary UID/path/source fields and malformed identifi
     source: "chatgpt_mcp",
     scores: { comprehension: 80 },
     mastery: 1,
+  }).success, false);
+});
+
+test("coaching lifecycle schemas accept observable controls but reject caller duration and derived state", () => {
+  const start = startCoachingSessionSchema.parse({
+    idempotencyKey: "coach-start-001",
+    targetDurationSec: 3_600,
+    mode: "mixed",
+    goals: ["Speak freely about research."],
+  });
+  assert.equal(start.mode, "mixed");
+  assert.equal(start.targetDurationSec, 3_600);
+  assert.equal(startCoachingSessionSchema.safeParse({ ...start, timestamp: "2026-08-22T00:00:00.000Z" }).success, false);
+
+  const finish = finishCoachingSessionSchema.parse({
+    idempotencyKey: "coach-finish-001",
+    sessionId: "coach-session-001",
+    strandSeconds: { input: 600, study: 900, output: 1_500, fluency: 600 },
+    metrics: { koreanRatio: 0.55, englishEscapes: 2, repairAttempts: 1, successfulRepairs: 1 },
+  });
+  assert.equal(finish.strandSeconds.output, 1_500);
+  assert.equal(finishCoachingSessionSchema.safeParse({ ...finish, durationSec: 3_600 }).success, false);
+  // An interrupted session can legitimately have no attributable strand time;
+  // the server reconciles any observed elapsed duration without trusting a
+  // caller-provided total.
+  assert.equal(finishCoachingSessionSchema.safeParse({
+    ...finish,
+    outcome: "interrupted",
+    strandSeconds: { input: 0, study: 0, output: 0, fluency: 0 },
+  }).success, true);
+  assert.equal(finishCoachingSessionSchema.safeParse({ ...finish, readiness: 100 }).success, false);
+});
+
+test("coaching turns retain observable elicitation context without accepting scores", () => {
+  const turn = recordCoachingTurnSchema.parse({
+    idempotencyKey: "coach-turn-001",
+    sessionId: "coach-session-001",
+    turnId: "turn-001",
+    observations: [{
+      item: { type: "lexeme", korean: "마시다", english: "to drink" },
+      evidence: {
+        type: "production_error",
+        elicitation: "free",
+        supportLevel: 0,
+        context: "free_narration",
+        errorCategory: "morphology",
+        producedForm: "마고",
+        targetForm: "마시고",
+        selfCorrected: true,
+        correctionLatencyMs: 1_200,
+      },
+    }],
+    metrics: { responseLatencyMs: 1_400, koreanRatio: 0.62, englishEscapes: 1 },
+  });
+  assert.equal(turn.observations[0]?.evidence.elicitation, "free");
+  assert.equal(recordCoachingTurnSchema.safeParse({
+    ...turn,
+    observations: [{
+      item: { type: "lexeme", korean: "마시다" },
+      evidence: { type: "production_error", errorCategory: "stt_uncertain", correctionLatencyMs: 20 },
+    }],
+  }).success, false);
+  assert.equal(recordCoachingTurnSchema.safeParse({ ...turn, mastery: 1 }).success, false);
+});
+
+test("listening schemas keep transcript-gated sequence bounded", () => {
+  assert.equal(getListeningDrillSchema.safeParse({ sessionId: "coach-session-001", targetDurationSec: 300 }).success, true);
+  assert.equal(getListeningDrillSchema.safeParse({ transcript: "do not leak" }).success, false);
+  assert.equal(recordListeningAttemptSchema.safeParse({
+    idempotencyKey: "listen-gist-001",
+    drillId: "listen-drill-001",
+    phase: "gist",
+    correct: true,
+    replayCount: 1,
+  }).success, true);
+  assert.equal(recordListeningAttemptSchema.safeParse({
+    idempotencyKey: "listen-shadow-001",
+    drillId: "listen-drill-001",
+    phase: "shadowing",
+  }).success, false);
+  assert.equal(recordListeningAttemptSchema.safeParse({
+    idempotencyKey: "listen-detail-001",
+    drillId: "listen-drill-001",
+    phase: "detail",
+    transcript: "do not leak",
   }).success, false);
 });

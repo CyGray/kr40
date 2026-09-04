@@ -4,8 +4,10 @@ KR40 is a focused 40-day IW-FCV coaching system. Firestore durable records
 are shared by the PWA and MCP; the mobile app and ChatGPT must not maintain
 separate learner memories.
 
-**Contract status:** Current mature 18-tool MCP contract after the August 23,
-2026 persistence/coaching-completeness pass.
+**Contract status:** Current 24-tool MCP contract after the live
+coaching-system upgrade. The six focused lifecycle tools are preferred for
+normal ChatGPT coaching; the original 18 narrow tools remain supported for
+compatibility and specialized records.
 
 ## Mission-day semantics
 
@@ -52,13 +54,56 @@ does not expose raw Firestore paths. Search accepts useful normalized Korean
 or English text; for the study item, `공부`, `공부하다`, `공부해요`, and
 `한국어를 공부해요` all produce relevant results after the foundation seed.
 
-## Interrupted and fragmented coaching
+`record_coaching_turn` is the preferred shortcut for a normal live turn. It
+uses that same canonical resolver for Korean, English aliases, existing aliases,
+and normalized grammar form; it creates one compact mission item only when no
+canonical item exists, appends all turn observations, and rebuilds affected
+projections once. Each observation may preserve how the attempt happened:
+elicitation, support level, isolated/conversation/free/fast context,
+self-correction, error/uncertainty category, produced/target form, and
+latency. A cold free-production success is therefore distinguishable from a
+hinted repeat without allowing the coach to assign a score. STT/pronunciation
+uncertainty remains partial evidence rather than a confirmed grammar failure.
 
-Use a stable `sessionId` for a micro-burst. Evidence may reference that ID
-before the burst is finalized; later call `record_learning_session` with the
-same ID and actual observable duration/metrics. Do not invent duration. Two
-separate five-minute output bursts aggregate to ten output minutes. Reusing a
-write idempotency key never doubles the duration or evidence.
+The snapshot can expose a bounded `fragileItems` list. A fragile item is
+evidence-derived known language that breaks under load—for example, successful
+in isolation but failing in free narration—not a manually ranked unknown item.
+
+## Live, interrupted, and fragmented coaching
+
+For a focused ChatGPT session, use the compact lifecycle:
+
+```text
+start_coaching_session
+→ record_coaching_turn (repeat as observable turns occur)
+→ optional get_listening_drill / record_listening_attempt
+→ finish_coaching_session
+```
+
+`start_coaching_session` captures the server start time and returns one
+coaching packet: mission clocks, active checkpoint, focus, next action, due
+summary, fragile items, Korean-exposure envelope, scenario bundles, fluency
+sprint, conference priorities, upcoming boss, and an adaptive session plan.
+ChatGPT never calculates elapsed time.
+
+`finish_coaching_session` uses authoritative elapsed time and accepts a bounded
+multi-strand allocation such as input 600, study 900, output 1500, fluency 600.
+All values are nonnegative; allocation cannot exceed server elapsed time; any
+valid unallocated remainder is assigned to the session's natural strand. A
+zero allocation is valid for an immediately interrupted session. One retry key
+can safely finalize the session, explicit daily-activity facts, checkpoint
+continuity, and its durable receipt without duplicating time.
+
+When an active checkpoint replaces another active checkpoint on the same track,
+the older note is retained but marked completed/superseded. Snapshots surface
+only the genuinely current active checkpoint. A completed final checkpoint does
+not silently rewrite historical/finalized daily checkpoints.
+
+Legacy fragmented coaching remains supported: use a stable `sessionId` for a
+micro-burst; evidence may reference it before later finalizing with
+`record_learning_session`. Do not invent duration. Two separate five-minute
+output bursts aggregate to ten output minutes. Reusing a write idempotency key
+never doubles duration or evidence.
 
 When pausing, use `save_learning_note` with `category: "checkpoint"` and a
 stable `noteId`. Store:
@@ -90,23 +135,49 @@ one is absent (or safely completes its otherwise-empty pending shell), and
 creates the exact pending retrieval checkpoint only if its fixed note ID is
 absent. It writes no evidence, session, mastery, readiness, or skill score.
 
+## Listening, fluency, and Korean exposure
+
+`get_listening_drill` creates a transcript-gated drill from actual
+evidence-supported Korean: primarily known items, a bounded number of fragile
+items, and no more than two new items. If there are fewer than three supported
+items, KR40 returns readiness guidance instead of presenting unfamiliar Korean
+as listening practice. The sequence is first listen → gist → optional replay →
+detail → transcript reveal → optional shadowing. `record_listening_attempt`
+stores observable attempt facts and only reveals the transcript after a detail
+attempt. This deployment requires an external Korean TTS/audio provider; it
+does not reveal the hidden script as a fallback.
+
+The learner-owned Korean Exposure preference is 10%, 20%, 35%, 50%, 75%, or
+Korean-first. It controls the coaching envelope, but never overrides the
+actual-evidence support boundary. Fluency Sprint uses constrained repeated
+retell (4/3/2) and records timing, Korean ratio, English escapes, repairs,
+clauses, and target-item reuse as observed metrics rather than a fluency score.
+
 ## Recommended ChatGPT turn workflow
 
 ```text
-get_learning_snapshot
-→ inspect activeCheckpoint / nextResumableAction
-→ get_due_items and/or search_language_items
-→ upsert_language_items only when mission language is genuinely missing
-→ record encounter / recognition / recall / production evidence by item ID
-→ use record_evidence_batch when one turn yields several observations
-→ finalize known micro-session duration using record_learning_session
-→ complete_daily_activity only when completion is known independently of duration
-→ save_learning_note for bounded checkpoint/coaching state when interrupted
-→ get_learning_snapshot again when useful
+start_coaching_session
+→ use its derived coaching packet
+→ record_coaching_turn for the bounded observed turn(s)
+→ run a transcript-gated listening attempt when appropriate
+→ finish_coaching_session with observed Four-Strands allocation and checkpoint
 ```
+
+For legacy/specialized work, the former catalog → evidence batch → session →
+activity → note loop remains valid.
 
 Do not call a direct score, mastery, readiness, skill, due-date, UID, or
 Firestore-path setter: none exists in the MCP contract.
+
+## Schema compatibility
+
+No destructive Firestore migration is required. Existing evidence/session
+documents remain valid because coaching-quality metadata, lifecycle fields,
+strand seconds, and fragile summaries are optional on read. Existing item IDs,
+mission history, and finalized checkpoints are preserved. New operational docs
+are server-owned `state/coachingPreference` and `coachingDrills/{drillId}`;
+they are not version-1 export data. The checkpoint supersession query needs no
+new composite index.
 
 ## Historical reconciliation
 

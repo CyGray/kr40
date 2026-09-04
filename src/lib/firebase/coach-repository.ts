@@ -1,23 +1,29 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { FieldPath, Timestamp, type DocumentReference, type Firestore } from "firebase-admin/firestore";
+import { FieldPath, Timestamp, type DocumentReference, type DocumentSnapshot, type Firestore } from "firebase-admin/firestore";
 
 import {
   AssessmentType,
   EvidenceType,
+  EvidenceContext,
+  EvidenceElicitation,
+  EvidenceErrorCategory,
   MasteryStage,
   Skill,
   ALL_SKILLS,
+  ALL_STRANDS,
   type AssessmentType as AssessmentTypeValue,
   type Evidence as EvidenceValue,
   type EvidenceResult as EvidenceResultValue,
+  type EvidenceSupportLevel,
   type EvidenceType as EvidenceTypeValue,
   type ItemProgress,
   type LearningItem,
   type MomentumSummary,
   type ProductiveCounts,
   type SkillKey,
+  type StrandKey,
   type StrandMinutes,
 } from "../../domain/types";
 import {
@@ -30,6 +36,9 @@ import {
   assertDateKey,
   assertDocumentId,
   assertUserUid,
+  activityCompletionRef,
+  coachingNoteRef,
+  coachingPreferenceRef,
   dailyLogRef,
   evidenceRef,
   idempotencyRef,
@@ -46,8 +55,8 @@ import {
   progressFromFirestore,
   progressToFirestore,
 } from "./progress";
-import { normalizeLanguageSearch } from "./language-items";
-import { applyEvidenceToProgress, evidenceResultForType } from "../../domain/mastery";
+import { normalizeLanguageSearch, resolveCanonicalLanguageItem } from "./language-items";
+import { applyEvidenceToProgress, evidenceOutcomeFor } from "../../domain/mastery";
 import { scheduleInitialReview } from "../../domain/review";
 import {
   getLearningSnapshot as getRepositoryLearningSnapshot,
@@ -73,8 +82,12 @@ import {
   type SkillHistoryPoint,
 } from "./checkpoints";
 import {
+  canonicalActivityId,
+  assertCheckpointItemsExist,
   getCompletedActivityIds,
   getRelevantLearningNotes,
+  normalizeCoachingCheckpoint,
+  type CoachingCheckpointInput,
   type LearningNoteView,
 } from "./coaching-state";
 
@@ -140,6 +153,92 @@ export type CoachSession = {
   scenario?: string;
   topic?: string;
   notes?: string;
+  /** First-class coaching lifecycle fields; optional for historic sessions. */
+  status?: CoachingSessionState;
+  state?: CoachingSessionState;
+  targetDurationSec?: number;
+  elapsedSec?: number;
+  remainingSec?: number;
+  targetMode?: CoachingSessionMode;
+  goals?: string[];
+  missionDate?: string;
+  missionDay?: number;
+  phase?: string;
+  pacingState?: string;
+  strandSeconds?: StrandSeconds;
+  completedActivityIds?: string[];
+};
+
+export const COACHING_SESSION_MODES = ["conversation", "fluency", "listening", "review", "mixed"] as const;
+export type CoachingSessionMode = (typeof COACHING_SESSION_MODES)[number];
+export const COACHING_SESSION_STATES = ["active", "finished", "interrupted"] as const;
+export type CoachingSessionState = (typeof COACHING_SESSION_STATES)[number];
+export type StrandSeconds = Record<StrandKey, number>;
+
+export type StartCoachingSessionInput = {
+  idempotencyKey: string;
+  source: CoachWriteSource;
+  /** Adapter receipt timestamp; the server still owns `startedAt`. */
+  timestamp?: string;
+  sessionId?: string;
+  targetDurationSec: number;
+  mode?: CoachingSessionMode;
+  targetMode?: CoachingSessionMode;
+  scenario?: string;
+  goals?: readonly string[];
+  phase?: string;
+  pacingState?: string;
+};
+
+export type CoachingSessionView = CoachSession & {
+  status: CoachingSessionState;
+  state: CoachingSessionState;
+  targetDurationSec: number;
+  elapsedSec: number;
+  remainingSec: number;
+  targetMode: CoachingSessionMode;
+  startedAt: string;
+  missionDate: string;
+  missionDay: number;
+};
+
+export type StartCoachingSessionResult = {
+  duplicate: boolean;
+  resumed: boolean;
+  session: CoachingSessionView;
+  recordedAt: string;
+};
+
+export type FinishCoachingSessionInput = {
+  idempotencyKey: string;
+  source: CoachWriteSource;
+  /** Adapter receipt timestamp; the server still owns `finishedAt`. */
+  timestamp?: string;
+  sessionId: string;
+  /** `finished` is the normal path; `interrupted` preserves resumable work. */
+  status?: Exclude<CoachingSessionState, "active">;
+  strandSeconds?: Partial<Record<StrandKey, number>>;
+  metrics?: Record<string, unknown>;
+  phase?: string;
+  pacingState?: string;
+  /** Explicit completion facts; they never fabricate minutes. */
+  completedActivityIds?: readonly string[];
+  activityIds?: readonly string[];
+  /** Optional final continuity note. Notes remain outside scoring projections. */
+  checkpoint?: CoachingCheckpointInput;
+  finalCheckpoint?: CoachingCheckpointInput;
+  checkpointNoteId?: string;
+};
+
+export type FinishCoachingSessionResult = {
+  duplicate: boolean;
+  session: CoachingSessionView;
+  strandSeconds: StrandSeconds;
+  completedActivityIds: string[];
+  recordedAt: string;
+  checkpoint?: { duplicate: boolean; noteId: string; recordedAt: string };
+  snapshot?: Awaited<ReturnType<typeof getRepositoryLearningSnapshot>>;
+  nextResumableAction?: Record<string, unknown> | null;
 };
 
 export type CoachAssessment = {
@@ -191,6 +290,14 @@ export type EvidenceBatchObservationInput = {
   latencyMs?: number;
   sessionId?: string;
   notes?: string;
+  elicitation?: EvidenceElicitation;
+  supportLevel?: EvidenceSupportLevel;
+  context?: EvidenceContext;
+  selfCorrected?: boolean;
+  errorCategory?: EvidenceErrorCategory;
+  producedForm?: string;
+  targetForm?: string;
+  correctionLatencyMs?: number;
 };
 
 export type EvidenceBatchInput = {
@@ -363,6 +470,7 @@ export type LearnerWorkspace = {
     activeCheckpoint: LearningNoteView | null;
     notes: LearningNoteView[];
     completedActivityIds: string[];
+    koreanExposurePreference?: string | number;
   };
 };
 
@@ -609,7 +717,15 @@ function evidenceBatchObservationView(input: EvidenceBatchObservationInput): Evi
   const sessionId = input.sessionId === undefined ? undefined : safeId(input.sessionId, "session ID");
   if (!Object.values(Skill).includes(input.skill)) throw new Error("Invalid skill");
   if (!Object.values(EvidenceType).includes(input.type)) throw new Error("Invalid evidence type");
-  if (input.result !== undefined && input.result !== evidenceResultForType(input.type)) {
+  const effectiveResult = evidenceOutcomeFor({
+    id: "validation",
+    type: input.type,
+    source: "pwa",
+    createdAt: "1970-01-01T00:00:00.000Z",
+    ...(input.result ? { result: input.result } : {}),
+    ...(input.errorCategory ? { errorCategory: input.errorCategory } : {}),
+  });
+  if (input.result !== undefined && input.result !== effectiveResult) {
     throw new Error("result must match evidence type");
   }
   if (input.confidence !== undefined && (!finiteNumber(input.confidence) || input.confidence < 0 || input.confidence > 1)) {
@@ -621,6 +737,23 @@ function evidenceBatchObservationView(input: EvidenceBatchObservationInput): Evi
   if (input.notes !== undefined && (typeof input.notes !== "string" || input.notes.length > 2_000)) {
     throw new Error("Invalid notes");
   }
+  if (input.elicitation !== undefined && !Object.values(EvidenceElicitation).includes(input.elicitation)) throw new Error("Invalid elicitation");
+  if (input.supportLevel !== undefined && (!Number.isInteger(input.supportLevel) || input.supportLevel < 0 || input.supportLevel > 3)) {
+    throw new Error("Invalid supportLevel");
+  }
+  if (input.context !== undefined && !Object.values(EvidenceContext).includes(input.context)) throw new Error("Invalid context");
+  if (input.selfCorrected !== undefined && typeof input.selfCorrected !== "boolean") throw new Error("Invalid selfCorrected");
+  if (input.errorCategory !== undefined && !Object.values(EvidenceErrorCategory).includes(input.errorCategory)) throw new Error("Invalid errorCategory");
+  if (input.errorCategory !== undefined && input.type !== EvidenceType.PRODUCTION_ERROR) throw new Error("errorCategory only applies to production_error");
+  for (const [field, value] of [["producedForm", input.producedForm], ["targetForm", input.targetForm]] as const) {
+    if (value !== undefined && (typeof value !== "string" || value.length > 500 || /[\u0000-\u001f\u007f]/.test(value))) {
+      throw new Error(`Invalid ${field}`);
+    }
+  }
+  if (input.correctionLatencyMs !== undefined && (!Number.isInteger(input.correctionLatencyMs) || input.correctionLatencyMs < 0 || input.correctionLatencyMs > 600_000)) {
+    throw new Error("Invalid correctionLatencyMs");
+  }
+  if (input.correctionLatencyMs !== undefined && input.selfCorrected !== true) throw new Error("correctionLatencyMs requires selfCorrected");
   return {
     ...(itemId ? { itemId } : {}),
     skill: input.skill,
@@ -630,6 +763,14 @@ function evidenceBatchObservationView(input: EvidenceBatchObservationInput): Evi
     ...(input.latencyMs !== undefined ? { latencyMs: input.latencyMs } : {}),
     ...(sessionId ? { sessionId } : {}),
     ...(input.notes !== undefined ? { notes: input.notes } : {}),
+    ...(input.elicitation !== undefined ? { elicitation: input.elicitation } : {}),
+    ...(input.supportLevel !== undefined ? { supportLevel: input.supportLevel } : {}),
+    ...(input.context !== undefined ? { context: input.context } : {}),
+    ...(input.selfCorrected !== undefined ? { selfCorrected: input.selfCorrected } : {}),
+    ...(input.errorCategory !== undefined ? { errorCategory: input.errorCategory } : {}),
+    ...(input.producedForm !== undefined ? { producedForm: input.producedForm } : {}),
+    ...(input.targetForm !== undefined ? { targetForm: input.targetForm } : {}),
+    ...(input.correctionLatencyMs !== undefined ? { correctionLatencyMs: input.correctionLatencyMs } : {}),
   };
 }
 
@@ -660,7 +801,7 @@ async function assertEvidenceBatchItemsExist(
 
 function progressForBatchFirestore(progress: ItemProgress): RecordLike {
   const result = progressToFirestore(progress) as RecordLike;
-  for (const field of ["createdAt", "updatedAt", "dueAt", "lastEvidenceAt"] as const) {
+  for (const field of ["createdAt", "updatedAt", "dueAt", "lastEvidenceAt", "lastSuccessfulAt", "lastFailureAt"] as const) {
     if (typeof result[field] === "string") {
       const date = new Date(result[field] as string);
       if (Number.isNaN(date.getTime())) delete result[field];
@@ -860,6 +1001,10 @@ function metricsView(value: RecordLike | undefined): Record<string, unknown> | u
     "responseLatencyMs",
     "comprehensionSuccesses",
     "comprehensionAttempts",
+    "selfCorrections",
+    "continuousKoreanSeconds",
+    "clausesObserved",
+    "targetItemsReused",
     "weakGrammar",
     "strengths",
   ];
@@ -870,13 +1015,851 @@ function metricsView(value: RecordLike | undefined): Record<string, unknown> | u
   return result;
 }
 
-function sessionView(id: string, value: RecordLike): CoachSession | null {
-  const startedAt = isoValue(value.timestamp) ?? isoValue(value.createdAt);
-  const durationSec = finiteNumber(value.durationSec);
-  if (!startedAt || durationSec === undefined || durationSec <= 0) return null;
-  const metrics: Record<string, unknown> = {
-    durationSec: boundedInteger(durationSec, 1, 86_400),
+function strandSecondsFromValue(value: unknown): StrandSeconds | undefined {
+  if (!isRecord(value)) return undefined;
+  return Object.fromEntries(
+    ALL_STRANDS.map((strand) => [
+      strand,
+      boundedInteger(value[strand], 0, 86_400),
+    ]),
+  ) as StrandSeconds;
+}
+
+function defaultStrandForMode(mode: CoachingSessionMode): StrandKey {
+  switch (mode) {
+    case "listening": return "input";
+    case "review": return "study";
+    case "fluency": return "fluency";
+    case "conversation": return "output";
+    case "mixed": return "output";
+  }
+}
+
+function coachingSessionViewFromFirestore(
+  id: string,
+  value: RecordLike,
+  now = new Date(),
+): CoachingSessionView | null {
+  const base = sessionView(id, value);
+  const startedAt = isoValue(value.startedAt) ?? isoValue(value.timestamp) ?? isoValue(value.createdAt);
+  if (!base || !startedAt || value.coachingSession !== true) return null;
+  const modeValue = value.targetMode ?? value.mode;
+  const targetMode = typeof modeValue === "string" && (COACHING_SESSION_MODES as readonly string[]).includes(modeValue)
+    ? modeValue as CoachingSessionMode
+    : base.targetMode ?? "conversation";
+  const status = typeof value.status === "string" && (COACHING_SESSION_STATES as readonly string[]).includes(value.status)
+    ? value.status as CoachingSessionState
+    : base.status ?? "active";
+  const targetDurationSec = boundedInteger(value.targetDurationSec, 1, 86_400, 3_600);
+  const startedMillis = Date.parse(startedAt);
+  const serverElapsed = Number.isNaN(startedMillis)
+    ? 0
+    : Math.max(0, Math.floor((now.getTime() - startedMillis) / 1_000));
+  const storedElapsed = boundedInteger(value.elapsedSec ?? value.durationSec, 0, 86_400);
+  const elapsedSec = status === "active" ? Math.max(storedElapsed, serverElapsed) : storedElapsed;
+  const remainingSec = Math.max(0, targetDurationSec - elapsedSec);
+  const missionDate = typeof value.missionDate === "string" ? value.missionDate : toMissionDate(startedAt);
+  const missionDay = boundedInteger(value.missionDay, 0, 40, missionDayAt(startedAt));
+  const strandSeconds = strandSecondsFromValue(value.strandSeconds) ?? {
+    input: 0,
+    study: 0,
+    output: 0,
+    fluency: 0,
+  } satisfies StrandSeconds;
+  return {
+    ...base,
+    id,
+    startedAt,
+    status,
+    state: status,
+    targetDurationSec,
+    elapsedSec,
+    remainingSec,
+    targetMode,
+    missionDate,
+    missionDay,
+    strandSeconds,
+    ...(Array.isArray(value.goals) ? { goals: stringArray(value.goals, 10, 200) } : {}),
   };
+}
+
+function activeCoachingSessionRef(firestore: Firestore, uid: string): DocumentReference {
+  // This pointer is server-owned operational state. It is intentionally kept
+  // under state/ so browser clients cannot mutate or observe it directly.
+  return firestore.doc(`${userPath(uid)}/state/activeCoachingSession`);
+}
+
+function coachingMode(value: string | undefined, field: string): CoachingSessionMode | undefined {
+  if (value === undefined) return undefined;
+  if (!(COACHING_SESSION_MODES as readonly string[]).includes(value)) throw new Error(`Invalid ${field}`);
+  return value as CoachingSessionMode;
+}
+
+function normalizeCoachingMode(input: StartCoachingSessionInput): CoachingSessionMode {
+  const mode = coachingMode(input.mode, "mode");
+  const targetMode = coachingMode(input.targetMode, "targetMode");
+  if (mode && targetMode && mode !== targetMode) throw new Error("mode and targetMode must agree");
+  return mode ?? targetMode ?? "conversation";
+}
+
+function boundedText(value: string | undefined, field: string, max: number): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.trim().length === 0 || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) {
+    throw new Error(`Invalid ${field}`);
+  }
+  return value.trim();
+}
+
+function normalizeGoals(value: readonly string[] | undefined): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 10) throw new Error("Invalid goals");
+  return [...new Set(value.map((goal) => boundedText(goal, "goal", 200)!))];
+}
+
+function normalizeTargetDuration(value: number): number {
+  if (!Number.isInteger(value) || value < 1 || value > 86_400) throw new Error("Invalid targetDurationSec");
+  return value;
+}
+
+function normalizeStrandSecondsInput(
+  value: Partial<Record<StrandKey, number>> | undefined,
+): Partial<Record<StrandKey, number>> {
+  if (value === undefined) return {};
+  if (!isRecord(value)) throw new Error("Invalid strandSeconds");
+  const result: Partial<Record<StrandKey, number>> = {};
+  for (const key of Object.keys(value)) {
+    if (!(ALL_STRANDS as readonly string[]).includes(key)) throw new Error("Invalid strandSeconds");
+    const seconds = value[key as StrandKey];
+    if (seconds === undefined || !Number.isInteger(seconds) || seconds < 0 || seconds > 86_400) throw new Error("Invalid strandSeconds");
+    result[key as StrandKey] = seconds;
+  }
+  return result;
+}
+
+function reconcileStrandSeconds(
+  requested: Partial<Record<StrandKey, number>> | undefined,
+  elapsedSec: number,
+  defaultStrand: StrandKey,
+): StrandSeconds {
+  const normalized = normalizeStrandSecondsInput(requested);
+  const result = Object.fromEntries(ALL_STRANDS.map((strand) => [strand, normalized[strand] ?? 0])) as StrandSeconds;
+  const total = ALL_STRANDS.reduce((sum, strand) => sum + result[strand], 0);
+  if (total > elapsedSec) throw new Error("strandSeconds exceed authoritative elapsed duration");
+  // An omitted or under-specified breakdown is reconciled to server time by
+  // assigning the unallocated remainder to the session's natural strand.
+  // This preserves total minutes without inventing extra duration.
+  result[defaultStrand] += elapsedSec - total;
+  return result;
+}
+
+function normalizeCoachingMetrics(value: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (value === undefined) return {};
+  if (!isRecord(value)) throw new Error("Invalid metrics");
+  const allowedMetrics: Record<string, unknown> = {};
+  const integerFields = new Set([
+    "englishEscapes",
+    "repairAttempts",
+    "successfulRepairs",
+    "newItemsEncountered",
+    "productiveItemsObserved",
+    "responseLatencyMs",
+    "comprehensionSuccesses",
+    "comprehensionAttempts",
+    "selfCorrections",
+    "successfulRepairs",
+    "continuousKoreanSec",
+    "continuousKoreanSeconds",
+    "clauses",
+    "clausesObserved",
+    "targetItemsReused",
+    "listeningGistAttempts",
+    "listeningGistSuccesses",
+    "listeningDetailAttempts",
+    "listeningDetailSuccesses",
+    "listeningReplayCount",
+    "listeningRecognizedItems",
+    "listeningRepairRequests",
+    "shadowingAttempts",
+    "shadowingSuccesses",
+  ]);
+  const numericFields = new Set(["koreanRatio", ...integerFields]);
+  for (const [rawKey, raw] of Object.entries(value)) {
+    if (rawKey === "durationSec") continue;
+    const key = rawKey === "continuousKoreanSec" ? "continuousKoreanSeconds"
+      : rawKey === "clauses" ? "clausesObserved"
+        : rawKey;
+    if (numericFields.has(rawKey)) {
+      if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0 || (integerFields.has(key) && !Number.isInteger(raw))) {
+        throw new Error(`Invalid metrics.${key}`);
+      }
+      if (key === "koreanRatio" && raw > 1) throw new Error("Invalid metrics.koreanRatio");
+      if (integerFields.has(key) && raw > 10_000) throw new Error(`Invalid metrics.${key}`);
+      if (allowedMetrics[key] !== undefined) throw new Error(`Duplicate metrics.${key}`);
+      allowedMetrics[key] = raw;
+      continue;
+    }
+    if (rawKey === "weakGrammar" || rawKey === "strengths") {
+      if (!Array.isArray(raw) || raw.length > 50 || raw.some((entry) => typeof entry !== "string" || entry.length > 200)) {
+        throw new Error(`Invalid metrics.${key}`);
+      }
+      allowedMetrics[rawKey] = raw;
+      continue;
+    }
+    // Unknown metrics are rejected to keep the durable session contract
+    // bounded and to prevent score-like fields from entering the record.
+    throw new Error(`Invalid metrics.${key}`);
+  }
+  const repairs = allowedMetrics.repairAttempts;
+  const successfulRepairs = allowedMetrics.successfulRepairs;
+  if (successfulRepairs !== undefined && (repairs === undefined || Number(successfulRepairs) > Number(repairs))) {
+    throw new Error("successfulRepairs requires repairAttempts and cannot exceed it");
+  }
+  const comprehensionAttempts = allowedMetrics.comprehensionAttempts;
+  const comprehensionSuccesses = allowedMetrics.comprehensionSuccesses;
+  if (comprehensionSuccesses !== undefined && (comprehensionAttempts === undefined || Number(comprehensionSuccesses) > Number(comprehensionAttempts))) {
+    throw new Error("comprehensionSuccesses requires comprehensionAttempts and cannot exceed it");
+  }
+  return allowedMetrics;
+}
+
+function normalizeCompletedActivityIds(value: readonly string[] | undefined): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 20) throw new Error("Invalid completedActivityIds");
+  return [...new Set(value.map((activityId) => canonicalActivityId(activityId)))].sort();
+}
+
+function completionMissionDate(value: unknown, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  try {
+    return assertDateKey(value);
+  } catch {
+    // Historic malformed sessions stay finishable; their completion falls
+    // back to the server's finish-day rather than accepting an arbitrary date.
+    return fallback;
+  }
+}
+
+function persistedFinishResult(value: unknown): {
+  sessionId: string;
+  recordedAt: string;
+  strandSeconds: StrandSeconds;
+  completedActivityIds: string[];
+  checkpoint?: { noteId: string; recordedAt: string };
+} | null {
+  if (!isRecord(value) || typeof value.sessionId !== "string" || typeof value.recordedAt !== "string") return null;
+  const strandSeconds = strandSecondsFromValue(value.strandSeconds);
+  if (!strandSeconds) return null;
+  return {
+    sessionId: value.sessionId,
+    recordedAt: value.recordedAt,
+    strandSeconds,
+    completedActivityIds: stringArray(value.completedActivityIds, 20, 128),
+    ...(isRecord(value.checkpoint) && typeof value.checkpoint.noteId === "string" && typeof value.checkpoint.recordedAt === "string"
+      ? { checkpoint: { noteId: value.checkpoint.noteId, recordedAt: value.checkpoint.recordedAt } }
+      : {}),
+  };
+}
+
+async function readActiveCoachingSession(
+  uid: string,
+  firestore: Firestore,
+  now = new Date(),
+): Promise<CoachingSessionView | null> {
+  const pointer = await activeCoachingSessionRef(firestore, uid).get();
+  const pointerId = pointer.exists && typeof pointer.data()?.sessionId === "string"
+    ? pointer.data()!.sessionId as string
+    : undefined;
+  if (pointerId) {
+    const session = await sessionRef(firestore, uid, pointerId).get();
+    if (session.exists) {
+      const view = coachingSessionViewFromFirestore(pointerId, session.data() as RecordLike, now);
+      if (view?.status === "active") return view;
+    }
+  }
+  // Migration-safe fallback for sessions created before the pointer existed.
+  // This is a single bounded collection read rather than an unrestricted path
+  // or fuzzy search.
+  const sessions = await userCollection(firestore, uid, "sessions")
+    .where("coachingSession", "==", true)
+    .limit(100)
+    .get();
+  return sessions.docs
+    .map((snapshot) => coachingSessionViewFromFirestore(snapshot.id, snapshot.data() as RecordLike, now))
+    .filter((view): view is CoachingSessionView => view?.status === "active")
+    .sort((left, right) => right.startedAt.localeCompare(left.startedAt) || right.id.localeCompare(left.id))[0] ?? null;
+}
+
+function legacySessionTypeForMode(mode: CoachingSessionMode): string {
+  // The legacy projection accepts the existing SessionType values. `mixed`
+  // remains visible as targetMode while the compatibility type is conversation.
+  return mode === "mixed" ? "conversation" : mode;
+}
+
+function zeroStrandSeconds(): StrandSeconds {
+  return { input: 0, study: 0, output: 0, fluency: 0 };
+}
+
+function startEnvelopeResult(value: unknown): { sessionId: string; recordedAt: string; resumed: boolean } | null {
+  if (!isRecord(value) || typeof value.sessionId !== "string" || typeof value.recordedAt !== "string") return null;
+  return {
+    sessionId: value.sessionId,
+    recordedAt: value.recordedAt,
+    resumed: value.resumed === true,
+  };
+}
+
+function nextResumableActionFromSnapshot(
+  snapshot: Awaited<ReturnType<typeof getRepositoryLearningSnapshot>>,
+): Record<string, unknown> | null {
+  const checkpoint = snapshot.coaching?.activeCheckpoint?.checkpoint;
+  if (!checkpoint) return null;
+  return {
+    activity: checkpoint.activity,
+    nextAction: checkpoint.nextAction,
+    pendingItemIds: checkpoint.pendingItemIds,
+    introducedItemIds: checkpoint.introducedItemIds,
+    ...(checkpoint.sessionId ? { sessionId: checkpoint.sessionId } : {}),
+  };
+}
+
+/**
+ * Start (or resume) one server-timed coaching session. The request timestamp
+ * is audit context only; `startedAt` is captured by this server operation so
+ * the model never has to calculate elapsed time.
+ */
+export async function startCoachingSession(
+  uid: string,
+  input: StartCoachingSessionInput,
+  db?: Firestore,
+): Promise<StartCoachingSessionResult> {
+  const safeUid = assertUserUid(uid);
+  safeSource(input.source);
+  const firestore = db ?? getFirebaseAdminDb();
+  const key = safeId(input.idempotencyKey, "idempotency key");
+  const targetDurationSec = normalizeTargetDuration(input.targetDurationSec);
+  const targetMode = normalizeCoachingMode(input);
+  const goals = normalizeGoals(input.goals);
+  const scenario = boundedText(input.scenario, "scenario", 200);
+  const phase = boundedText(input.phase, "phase", 100);
+  const pacingState = boundedText(input.pacingState, "pacingState", 100);
+  if (input.timestamp !== undefined) validateOccurredAt(input.timestamp);
+  const requestedSessionId = input.sessionId === undefined ? undefined : safeId(input.sessionId, "session ID");
+  const startedAt = new Date().toISOString();
+  const missionDate = toMissionDate(startedAt);
+  const missionDay = missionDayAt(startedAt);
+  const payloadHash = requestHash({
+    operation: "start_coaching_session",
+    sessionId: requestedSessionId,
+    targetDurationSec,
+    targetMode,
+    scenario,
+    goals,
+    phase,
+    pacingState,
+    source: input.source,
+  });
+  const idempotency = idempotencyRef(firestore, safeUid, key);
+  const pointer = activeCoachingSessionRef(firestore, safeUid);
+  const requestedReference = requestedSessionId
+    ? sessionRef(firestore, safeUid, requestedSessionId)
+    : undefined;
+  const knownActive = await readActiveCoachingSession(safeUid, firestore);
+  const knownActiveReference = knownActive
+    ? sessionRef(firestore, safeUid, knownActive.id)
+    : undefined;
+
+  const transactionResult = await firestore.runTransaction(async (transaction) => {
+    const references = [idempotency, pointer];
+    if (requestedReference && requestedReference.path !== knownActiveReference?.path) references.push(requestedReference);
+    if (knownActiveReference && knownActiveReference.path !== requestedReference?.path) references.push(knownActiveReference);
+    const snapshots = await transaction.getAll(...references);
+    const idempotencySnapshot = snapshots[0]!;
+    const pointerSnapshot = snapshots[1]!;
+    if (idempotencySnapshot.exists) {
+      const data = idempotencySnapshot.data() as RecordLike | undefined;
+      if (data?.operation !== "start_coaching_session") throw new RetryIntegrityConflictError();
+      assertRequestHash(data.requestHash, payloadHash);
+      const stored = startEnvelopeResult(data.result);
+      if (!stored) throw new RetryIntegrityConflictError("Idempotency record is incomplete");
+      const storedReference = sessionRef(firestore, safeUid, stored.sessionId);
+      const storedSnapshot = await transaction.get(storedReference);
+      if (!storedSnapshot.exists) throw new RetryIntegrityConflictError("Coaching session is missing");
+      const session = coachingSessionViewFromFirestore(stored.sessionId, storedSnapshot.data() as RecordLike);
+      if (!session) throw new RetryIntegrityConflictError("Coaching session is malformed");
+      return {
+        duplicate: true,
+        resumed: stored.resumed,
+        session,
+        recordedAt: stored.recordedAt,
+      } satisfies StartCoachingSessionResult;
+    }
+
+    const pointerData = pointerSnapshot.exists ? pointerSnapshot.data() as RecordLike : undefined;
+    const pointerSessionId = typeof pointerData?.sessionId === "string" ? pointerData.sessionId : undefined;
+    // `knownActive` is an optimization only and can be stale when two starts
+    // race. Re-read the pointer target inside this transaction so a retry sees
+    // the session that won the pointer write and resumes it instead of
+    // creating a second active session.
+    let pointerSessionSnapshot: DocumentSnapshot | undefined;
+    if (pointerSessionId) {
+      let pointerReference: DocumentReference | undefined;
+      try {
+        pointerReference = sessionRef(firestore, safeUid, pointerSessionId);
+      } catch {
+        // A malformed legacy pointer is ignored; the bounded fallback below
+        // can still recover a valid active coaching session.
+      }
+      if (pointerReference) {
+        const pointerIndex = references.findIndex((reference) => reference.path === pointerReference!.path);
+        pointerSessionSnapshot = pointerIndex >= 0
+          ? snapshots[pointerIndex]
+          : await transaction.get(pointerReference);
+      }
+    }
+    const requestedIndex = requestedReference
+      ? references.findIndex((reference) => reference.path === requestedReference.path)
+      : -1;
+    const knownActiveIndex = knownActiveReference
+      ? references.findIndex((reference) => reference.path === knownActiveReference.path)
+      : -1;
+    const candidateSnapshots = [pointerSessionSnapshot, requestedIndex >= 0 ? snapshots[requestedIndex] : undefined, knownActiveIndex >= 0 ? snapshots[knownActiveIndex] : undefined];
+    let active: { id: string; snapshot: DocumentSnapshot } | undefined;
+    for (const snapshot of candidateSnapshots) {
+      if (!snapshot?.exists) continue;
+      const data = snapshot.data() as RecordLike;
+      const id = typeof data.sessionId === "string" ? data.sessionId : snapshot.id;
+      const view = coachingSessionViewFromFirestore(id, data);
+      if (view?.status === "active") {
+        active = { id, snapshot };
+        break;
+      }
+    }
+    if (active) {
+      if (requestedSessionId && requestedSessionId !== active.id) {
+        throw new Error("An active coaching session already exists");
+      }
+      const activeSession = coachingSessionViewFromFirestore(active.id, active.snapshot.data() as RecordLike);
+      if (!activeSession) throw new Error("Active coaching session is malformed");
+      const recordedAt = isoValue((active.snapshot.data() as RecordLike).createdAt) ?? startedAt;
+      const result = { sessionId: active.id, recordedAt, resumed: true };
+      transaction.set(pointer, { sessionId: active.id, updatedAt: Timestamp.fromDate(new Date(startedAt)) }, { merge: true });
+      transaction.create(idempotency, {
+        operation: "start_coaching_session",
+        idempotencyKey: key,
+        requestHash: payloadHash,
+        status: "completed",
+        result,
+        createdAt: Timestamp.fromDate(new Date(startedAt)),
+      });
+      return {
+        duplicate: false,
+        resumed: true,
+        session: activeSession,
+        recordedAt,
+      } satisfies StartCoachingSessionResult;
+    }
+
+    if (requestedIndex >= 0 && snapshots[requestedIndex]!.exists) {
+      throw new RetryIntegrityConflictError("Session ID already exists");
+    }
+    const sessionId = requestedSessionId ?? randomUUID();
+    const sessionReference = sessionRef(firestore, safeUid, sessionId);
+    const strand = defaultStrandForMode(targetMode);
+    const sessionData: RecordLike = {
+      sessionId,
+      coachingSession: true,
+      sessionKind: "coaching",
+      type: legacySessionTypeForMode(targetMode),
+      mode: targetMode,
+      targetMode,
+      strand,
+      source: input.source,
+      timestamp: Timestamp.fromDate(new Date(startedAt)),
+      startedAt: Timestamp.fromDate(new Date(startedAt)),
+      createdAt: Timestamp.fromDate(new Date(startedAt)),
+      status: "active",
+      state: "active",
+      targetDurationSec,
+      elapsedSec: 0,
+      remainingSec: targetDurationSec,
+      durationSec: 0,
+      strandSeconds: zeroStrandSeconds(),
+      missionDate,
+      missionDay,
+      metrics: { durationSec: 0 },
+      ...(scenario ? { scenario, scenarioId: scenario } : {}),
+      ...(goals.length > 0 ? { goals } : {}),
+      ...(phase ? { phase } : {}),
+      ...(pacingState ? { pacingState } : {}),
+    };
+    const result = { sessionId, recordedAt: startedAt, resumed: false };
+    transaction.create(sessionReference, sessionData);
+    transaction.set(pointer, { sessionId, updatedAt: Timestamp.fromDate(new Date(startedAt)) }, { merge: true });
+    transaction.create(idempotency, {
+      operation: "start_coaching_session",
+      idempotencyKey: key,
+      requestHash: payloadHash,
+      status: "completed",
+      result,
+      createdAt: Timestamp.fromDate(new Date(startedAt)),
+    });
+    const session = coachingSessionViewFromFirestore(sessionId, sessionData, new Date(startedAt));
+    if (!session) throw new Error("Coaching session could not be derived");
+    return { duplicate: false, resumed: false, session, recordedAt: startedAt } satisfies StartCoachingSessionResult;
+  });
+  return transactionResult;
+}
+
+export async function getActiveCoachingSession(
+  uid: string,
+  db?: Firestore,
+): Promise<CoachingSessionView | null> {
+  const safeUid = assertUserUid(uid);
+  return readActiveCoachingSession(safeUid, db ?? getFirebaseAdminDb());
+}
+
+/** Compatibility alias used by the compact MCP contract. */
+export const getActiveSession = getActiveCoachingSession;
+
+/**
+ * Finish one active coaching session using server elapsed time. A breakdown
+ * may distribute that time over multiple Four-Strands, but it can never add
+ * time beyond the authoritative elapsed duration.
+ */
+export async function finishCoachingSession(
+  uid: string,
+  input: FinishCoachingSessionInput,
+  db?: Firestore,
+): Promise<FinishCoachingSessionResult> {
+  const safeUid = assertUserUid(uid);
+  safeSource(input.source);
+  const firestore = db ?? getFirebaseAdminDb();
+  const key = safeId(input.idempotencyKey, "idempotency key");
+  const requestedSessionId = safeId(input.sessionId, "session ID");
+  const status: Exclude<CoachingSessionState, "active"> = input.status ?? "finished";
+  if (status !== "finished" && status !== "interrupted") throw new Error("Invalid session status");
+  if (input.timestamp !== undefined) validateOccurredAt(input.timestamp);
+  const requestedStrandSeconds = normalizeStrandSecondsInput(input.strandSeconds);
+  const metrics = normalizeCoachingMetrics(input.metrics);
+  const completedActivityIds = normalizeCompletedActivityIds(
+    input.completedActivityIds ?? input.activityIds,
+  );
+  const finalCheckpointInput = input.finalCheckpoint ?? input.checkpoint;
+  const checkpointNoteId = input.checkpointNoteId === undefined
+    ? undefined
+    : safeId(input.checkpointNoteId, "checkpoint note ID");
+  if (checkpointNoteId && !finalCheckpointInput) throw new Error("checkpointNoteId requires finalCheckpoint");
+  const finalCheckpoint = finalCheckpointInput
+    ? normalizeCoachingCheckpoint({ ...finalCheckpointInput, sessionId: finalCheckpointInput.sessionId ?? requestedSessionId })
+    : undefined;
+  const resolvedCheckpointNoteId = finalCheckpoint
+    ? checkpointNoteId ?? deterministicSubkey(key, "checkpoint-note", 0)
+    : undefined;
+  if (finalCheckpoint) {
+    await assertCheckpointItemsExist(firestore, safeUid, [
+      ...finalCheckpoint.introducedItemIds,
+      ...finalCheckpoint.pendingItemIds,
+    ]);
+  }
+  const payloadHash = requestHash({
+    operation: "finish_coaching_session",
+    sessionId: requestedSessionId,
+    status,
+    strandSeconds: requestedStrandSeconds,
+    metrics,
+    completedActivityIds,
+    finalCheckpoint,
+    checkpointNoteId: resolvedCheckpointNoteId,
+    source: input.source,
+  });
+  const finishedAt = new Date().toISOString();
+  const idempotency = idempotencyRef(firestore, safeUid, key);
+  const sessionReference = sessionRef(firestore, safeUid, requestedSessionId);
+  const pointer = activeCoachingSessionRef(firestore, safeUid);
+  // A session belongs to its authoritative mission day even if it crosses
+  // local midnight. This pre-read is only used to construct deterministic
+  // completion IDs; the transaction below remains the source of truth and
+  // rejects a missing/non-coaching session.
+  const sessionBeforeFinish = await sessionReference.get();
+  const completionDate = completionMissionDate(
+    sessionBeforeFinish.exists ? sessionBeforeFinish.data()?.missionDate : undefined,
+    toMissionDate(finishedAt),
+  );
+  const completionReferences = completedActivityIds.map((activityId) =>
+    activityCompletionRef(firestore, safeUid, `complete-${completionDate}-${activityId}`),
+  );
+  const checkpointReference = resolvedCheckpointNoteId
+    ? coachingNoteRef(firestore, safeUid, resolvedCheckpointNoteId)
+    : undefined;
+  const explicitSupersededReference = finalCheckpoint?.supersedesNoteId
+    ? coachingNoteRef(firestore, safeUid, finalCheckpoint.supersedesNoteId)
+    : undefined;
+  const checkpointReferences = [
+    ...(checkpointReference ? [checkpointReference] : []),
+    ...(explicitSupersededReference && explicitSupersededReference.path !== checkpointReference?.path
+      ? [explicitSupersededReference]
+      : []),
+  ];
+
+  const transactionResult = await firestore.runTransaction(async (transaction) => {
+    const snapshots = await transaction.getAll(
+      idempotency,
+      sessionReference,
+      pointer,
+      ...completionReferences,
+      ...checkpointReferences,
+    );
+    const idempotencySnapshot = snapshots[0]!;
+    const sessionSnapshot = snapshots[1]!;
+    const pointerSnapshot = snapshots[2]!;
+    const checkpointOffset = 3 + completionReferences.length;
+    const checkpointIndex = checkpointReference
+      ? checkpointReferences.findIndex((reference) => reference.path === checkpointReference.path)
+      : -1;
+    const explicitSupersededIndex = explicitSupersededReference
+      ? checkpointReferences.findIndex((reference) => reference.path === explicitSupersededReference.path)
+      : -1;
+    const checkpointSnapshot = checkpointIndex >= 0 ? snapshots[checkpointOffset + checkpointIndex] : undefined;
+    const explicitSupersededSnapshot = explicitSupersededIndex >= 0
+      ? snapshots[checkpointOffset + explicitSupersededIndex]
+      : undefined;
+    // New checkpoint notes carry a flat status specifically so supersession
+    // does not depend on whichever 100 historical checkpoint documents a
+    // legacy category query happens to return. Keep the category query as a
+    // bounded migration fallback for notes written before checkpointStatus
+    // existed, then de-duplicate the two result sets below.
+    const activeCheckpointSnapshots = finalCheckpoint?.status === "active"
+      ? await Promise.all([
+        transaction.get(
+          userCollection(firestore, safeUid, "coachingNotes")
+            .where("checkpointStatus", "==", "active")
+            .limit(100),
+        ),
+        transaction.get(
+          userCollection(firestore, safeUid, "coachingNotes")
+            .where("category", "==", "checkpoint")
+            .limit(100),
+        ),
+      ])
+      : undefined;
+    const activeCheckpointDocuments = activeCheckpointSnapshots
+      ? [...new Map(activeCheckpointSnapshots.flatMap((snapshot) =>
+        snapshot.docs.map((document) => [document.id, document] as const),
+      )).values()]
+      : [];
+    if (idempotencySnapshot.exists) {
+      const data = idempotencySnapshot.data() as RecordLike | undefined;
+      if (data?.operation !== "finish_coaching_session") throw new RetryIntegrityConflictError();
+      assertRequestHash(data.requestHash, payloadHash);
+      const persisted = persistedFinishResult(data.result);
+      if (!persisted) throw new RetryIntegrityConflictError("Idempotency record is incomplete");
+      if (!sessionSnapshot.exists) throw new RetryIntegrityConflictError("Coaching session is missing");
+      const session = coachingSessionViewFromFirestore(requestedSessionId, sessionSnapshot.data() as RecordLike);
+      if (!session) throw new RetryIntegrityConflictError("Coaching session is malformed");
+      return { duplicate: true, session, ...persisted };
+    }
+    if (!sessionSnapshot.exists) throw new Error("Coaching session not found");
+    const existingData = sessionSnapshot.data() as RecordLike;
+    if (existingData.coachingSession !== true) throw new Error("Session is not a coaching session");
+    const startedAt = isoValue(existingData.startedAt) ?? isoValue(existingData.timestamp) ?? isoValue(existingData.createdAt);
+    if (!startedAt) throw new Error("Coaching session has no server start time");
+    const existingStatus = typeof existingData.status === "string" ? existingData.status : "active";
+    if (existingStatus !== "active") {
+      // A lost response can be safely reconstructed when the session carries
+      // the same finish hash, even if the root idempotency receipt was pruned
+      // or a previous process crashed after committing the session.
+      if (existingData.finishRequestHash !== payloadHash) {
+        throw new RetryIntegrityConflictError("Coaching session is already finished");
+      }
+      const existingStrands = strandSecondsFromValue(existingData.strandSeconds) ?? zeroStrandSeconds();
+      const existingRecordedAt = isoValue(existingData.finishedAt) ?? finishedAt;
+      const session = coachingSessionViewFromFirestore(requestedSessionId, existingData);
+      if (!session) throw new Error("Coaching session is malformed");
+      return {
+        duplicate: true,
+        session,
+        sessionId: requestedSessionId,
+        recordedAt: existingRecordedAt,
+        strandSeconds: existingStrands,
+        completedActivityIds: stringArray(existingData.completedActivityIds, 20, 128),
+      };
+    }
+    const startedMillis = Date.parse(startedAt);
+    const finishedMillis = Date.parse(finishedAt);
+    const elapsedSec = Number.isNaN(startedMillis) || Number.isNaN(finishedMillis)
+      ? 0
+      : Math.min(86_400, Math.max(0, Math.floor((finishedMillis - startedMillis) / 1_000)));
+    const modeValue = existingData.targetMode ?? existingData.mode;
+    const mode = typeof modeValue === "string" && (COACHING_SESSION_MODES as readonly string[]).includes(modeValue)
+      ? modeValue as CoachingSessionMode
+      : "conversation";
+    const strandSeconds = reconcileStrandSeconds(requestedStrandSeconds, elapsedSec, defaultStrandForMode(mode));
+    const completedSnapshotByIndex = new Map(
+      completionReferences.map((reference, index) => [index, snapshots[index + 3]!]),
+    );
+    const priorMetrics = isRecord(existingData.metrics) ? existingData.metrics : {};
+    // Turn metrics are observable session evidence accumulated while active.
+    // End-of-session values may refine the same bounded metric, but never
+    // erase unrelated observed fields from earlier turns.
+    const metricData: RecordLike = { ...priorMetrics, ...metrics, durationSec: elapsedSec };
+    const updatedSession: RecordLike = {
+      status,
+      state: status,
+      finishedAt: Timestamp.fromDate(new Date(finishedAt)),
+      endedAt: Timestamp.fromDate(new Date(finishedAt)),
+      elapsedSec,
+      remainingSec: Math.max(0, boundedInteger(existingData.targetDurationSec, 1, 86_400, 3_600) - elapsedSec),
+      durationSec: elapsedSec,
+      strandSeconds,
+      metrics: metricData,
+      finishRequestHash: payloadHash,
+      ...(resolvedCheckpointNoteId ? { checkpointNoteId: resolvedCheckpointNoteId } : {}),
+      ...(input.phase !== undefined ? { phase: boundedText(input.phase, "phase", 100) } : {}),
+      ...(input.pacingState !== undefined ? { pacingState: boundedText(input.pacingState, "pacingState", 100) } : {}),
+      ...(completedActivityIds.length > 0 ? { completedActivityIds } : {}),
+    };
+    for (const [field, value] of Object.entries(metrics)) {
+      if (field !== "durationSec") updatedSession[field] = value;
+    }
+    transaction.set(sessionReference, updatedSession, { merge: true });
+    const pointerData = pointerSnapshot.exists ? pointerSnapshot.data() as RecordLike : undefined;
+    if (pointerData?.sessionId === requestedSessionId) transaction.delete(pointer);
+    for (const [index, activityId] of completedActivityIds.entries()) {
+      const completionReference = completionReferences[index]!;
+      const completionSnapshot = completedSnapshotByIndex.get(index)!;
+      if (completionSnapshot.exists) continue;
+      transaction.create(completionReference, {
+        completionId: `complete-${completionDate}-${activityId}`,
+        activityId,
+        date: completionDate,
+        source: input.source,
+        timestamp: Timestamp.fromDate(new Date(finishedAt)),
+        sessionId: requestedSessionId,
+        createdAt: Timestamp.fromDate(new Date(finishedAt)),
+      });
+    }
+    let durableCheckpoint: { noteId: string; recordedAt: string } | undefined;
+    if (finalCheckpoint && checkpointReference && resolvedCheckpointNoteId) {
+      if (checkpointSnapshot?.exists) throw new Error("Checkpoint note ID already exists");
+      if (finalCheckpoint.supersedesNoteId === resolvedCheckpointNoteId) {
+        throw new Error("Checkpoint cannot supersede itself");
+      }
+      const supersededIds = new Set<string>();
+      if (finalCheckpoint.status === "active") {
+        for (const activeSnapshot of activeCheckpointDocuments) {
+          if (activeSnapshot.id === resolvedCheckpointNoteId) continue;
+          const activeData = activeSnapshot.data() as RecordLike;
+          const activeCheckpoint = isRecord(activeData.checkpoint) ? activeData.checkpoint : undefined;
+          if (activeData.category !== "checkpoint" || activeCheckpoint?.status !== "active") continue;
+          const activeTrack = typeof activeCheckpoint.track === "string" && activeCheckpoint.track.trim()
+            ? activeCheckpoint.track
+            : "coaching";
+          if (activeTrack === finalCheckpoint.track || activeCheckpoint.supersedesNoteId === resolvedCheckpointNoteId) {
+            supersededIds.add(activeSnapshot.id);
+          }
+        }
+      }
+      if (finalCheckpoint.supersedesNoteId) {
+        if (!explicitSupersededSnapshot?.exists) throw new Error("Superseded checkpoint not found");
+        supersededIds.add(finalCheckpoint.supersedesNoteId);
+      }
+      for (const supersededId of supersededIds) {
+        const activeSnapshot = activeCheckpointDocuments.find((candidate) => candidate.id === supersededId);
+        const sourceSnapshot = activeSnapshot ?? (
+          explicitSupersededReference?.id === supersededId ? explicitSupersededSnapshot : undefined
+        );
+        if (!sourceSnapshot?.exists) continue;
+        const prior = sourceSnapshot.data() as RecordLike;
+        const priorCheckpoint = isRecord(prior.checkpoint) ? prior.checkpoint : undefined;
+        if (prior.category !== "checkpoint" || priorCheckpoint?.status !== "active") continue;
+        transaction.set(coachingNoteRef(firestore, safeUid, supersededId), {
+          checkpoint: {
+            ...priorCheckpoint,
+            status: "completed",
+            supersededByNoteId: resolvedCheckpointNoteId,
+          },
+          checkpointStatus: "completed",
+          checkpointTrack: priorCheckpoint.track ?? "coaching",
+          supersededByNoteId: resolvedCheckpointNoteId,
+          updatedAt: Timestamp.fromDate(new Date(finishedAt)),
+        }, { merge: true });
+      }
+      transaction.create(checkpointReference, {
+        noteId: resolvedCheckpointNoteId,
+        category: "checkpoint",
+        missionDate: toMissionDate(finishedAt),
+        source: input.source,
+        checkpoint: finalCheckpoint,
+        checkpointStatus: finalCheckpoint.status,
+        checkpointTrack: finalCheckpoint.track ?? "coaching",
+        createdAt: Timestamp.fromDate(new Date(finishedAt)),
+        updatedAt: Timestamp.fromDate(new Date(finishedAt)),
+      });
+      durableCheckpoint = { noteId: resolvedCheckpointNoteId, recordedAt: finishedAt };
+    }
+    const persisted = {
+      sessionId: requestedSessionId,
+      recordedAt: finishedAt,
+      strandSeconds,
+      completedActivityIds,
+      ...(durableCheckpoint ? { checkpoint: durableCheckpoint } : {}),
+    };
+    transaction.create(idempotency, {
+      operation: "finish_coaching_session",
+      idempotencyKey: key,
+      requestHash: payloadHash,
+      status: "completed",
+      result: persisted,
+      createdAt: Timestamp.fromDate(new Date(finishedAt)),
+    });
+    const session = coachingSessionViewFromFirestore(requestedSessionId, {
+      ...existingData,
+      ...updatedSession,
+      timestamp: existingData.timestamp ?? Timestamp.fromDate(new Date(startedAt)),
+      startedAt: existingData.startedAt ?? Timestamp.fromDate(new Date(startedAt)),
+      targetMode: existingData.targetMode ?? mode,
+      targetDurationSec: existingData.targetDurationSec ?? 3_600,
+      missionDate: existingData.missionDate ?? toMissionDate(startedAt),
+      missionDay: existingData.missionDay ?? missionDayAt(startedAt),
+      coachingSession: true,
+    }, new Date(finishedAt));
+    if (!session) throw new Error("Coaching session could not be derived");
+    return { duplicate: false, session, ...persisted };
+  });
+
+  // The lifecycle session, daily completion facts, checkpoint/supersession,
+  // and retry receipt commit together above. Active sessions do not affect
+  // derived state; this deterministic rebuild happens once after that durable
+  // atomic boundary and is safely replayed on a lost response.
+  await rebuildDerivedState(safeUid, firestore);
+  const snapshot = await getRepositoryLearningSnapshot(safeUid, toMissionDate(finishedAt), firestore);
+  const sessionSnapshot = await sessionReference.get();
+  const session = coachingSessionViewFromFirestore(requestedSessionId, sessionSnapshot.data() as RecordLike, new Date());
+  if (!session) throw new Error("Finished coaching session could not be read");
+  return {
+    duplicate: transactionResult.duplicate,
+    session,
+    strandSeconds: transactionResult.strandSeconds,
+    completedActivityIds: transactionResult.completedActivityIds,
+    recordedAt: transactionResult.recordedAt,
+    ...(transactionResult.checkpoint
+      ? { checkpoint: { duplicate: transactionResult.duplicate, ...transactionResult.checkpoint } }
+      : {}),
+    snapshot,
+    nextResumableAction: nextResumableActionFromSnapshot(snapshot),
+  };
+}
+
+function sessionView(id: string, value: RecordLike): CoachSession | null {
+  const startedAt = isoValue(value.startedAt) ?? isoValue(value.timestamp) ?? isoValue(value.createdAt);
+  const durationSec = finiteNumber(value.durationSec);
+  const isCoachingSession = value.coachingSession === true || value.sessionKind === "coaching";
+  if (!startedAt || durationSec === undefined || (durationSec <= 0 && !isCoachingSession)) return null;
+  const metrics: Record<string, unknown> = {
+    durationSec: boundedInteger(durationSec, 0, 86_400),
+  };
+  const storedMetrics = isRecord(value.metrics) ? value.metrics : {};
+  const metric = (key: string): unknown => value[key] ?? storedMetrics[key];
   for (const key of [
     "koreanRatio",
     "englishEscapes",
@@ -887,9 +1870,35 @@ function sessionView(id: string, value: RecordLike): CoachSession | null {
     "responseLatencyMs",
     "comprehensionSuccesses",
     "comprehensionAttempts",
+    "selfCorrections",
+    "continuousKoreanSeconds",
+    "clausesObserved",
+    "targetItemsReused",
+    "listeningGistAttempts",
+    "listeningGistSuccesses",
+    "listeningDetailAttempts",
+    "listeningDetailSuccesses",
+    "listeningReplayCount",
+    "listeningRecognizedItems",
+    "listeningRepairRequests",
+    "shadowingAttempts",
+    "shadowingSuccesses",
   ]) {
-    if (value[key] !== undefined) metrics[key] = serialized(value[key]);
+    const legacyKey = key === "continuousKoreanSeconds" ? "continuousKoreanSec"
+      : key === "clausesObserved" ? "clauses"
+        : key;
+    const observed = metric(key) ?? metric(legacyKey);
+    if (observed !== undefined) metrics[key] = serialized(observed);
   }
+  const status = typeof value.status === "string" && (COACHING_SESSION_STATES as readonly string[]).includes(value.status)
+    ? value.status as CoachingSessionState
+    : undefined;
+  const targetMode = typeof value.targetMode === "string" && (COACHING_SESSION_MODES as readonly string[]).includes(value.targetMode)
+    ? value.targetMode as CoachingSessionMode
+    : undefined;
+  const strandSeconds = strandSecondsFromValue(value.strandSeconds);
+  const missionDate = typeof value.missionDate === "string" ? value.missionDate : undefined;
+  const missionDay = finiteNumber(value.missionDay);
   return {
     id,
     type: stringValue(value.type, 100) ?? "other",
@@ -901,6 +1910,22 @@ function sessionView(id: string, value: RecordLike): CoachSession | null {
     ...(stringValue(value.scenario, 200) ? { scenario: stringValue(value.scenario, 200) } : {}),
     ...(stringValue(value.topic, 200) ? { topic: stringValue(value.topic, 200) } : {}),
     ...(stringValue(value.notes) ? { notes: stringValue(value.notes) } : {}),
+    ...(status ? { status, state: status } : {}),
+    ...(targetMode ? { targetMode } : {}),
+    ...(finiteNumber(value.targetDurationSec) !== undefined
+      ? { targetDurationSec: boundedInteger(value.targetDurationSec, 1, 86_400) }
+      : {}),
+    ...(finiteNumber(value.elapsedSec) !== undefined ? { elapsedSec: boundedInteger(value.elapsedSec, 0, 86_400) } : {}),
+    ...(finiteNumber(value.remainingSec) !== undefined ? { remainingSec: boundedInteger(value.remainingSec, 0, 86_400) } : {}),
+    ...(Array.isArray(value.goals) ? { goals: stringArray(value.goals, 10, 200) } : {}),
+    ...(missionDate ? { missionDate } : {}),
+    ...(missionDay !== undefined ? { missionDay: boundedInteger(missionDay, 0, 40) } : {}),
+    ...(typeof value.phase === "string" ? { phase: value.phase.slice(0, 100) } : {}),
+    ...(typeof value.pacingState === "string" ? { pacingState: value.pacingState.slice(0, 100) } : {}),
+    ...(strandSeconds ? { strandSeconds } : {}),
+    ...(Array.isArray(value.completedActivityIds)
+      ? { completedActivityIds: stringArray(value.completedActivityIds, 20, 128) }
+      : {}),
   };
 }
 
@@ -999,8 +2024,17 @@ export async function searchLanguageItems(
     userCollection(firestore, safeUid, "itemProgress").get(),
   ]);
   const progressData = new Map(progressSnapshot.docs.map((snapshot) => [snapshot.id, serialized(snapshot.data()) as RecordLike]));
-  const matches = itemSnapshot.docs
+  const catalog = itemSnapshot.docs
     .map((snapshot) => ({ id: snapshot.id, data: serialized(snapshot.data()) as RecordLike }))
+    .map((entry) => ({ ...entry, canonical: learningItemFromFirestore(entry.data, entry.id) }));
+  // Exact Korean/English/alias resolution shares the catalog identity path
+  // used by upsert and live coaching. Substring search remains a bounded
+  // discovery convenience, but can never disagree about an exact item.
+  const canonicalMatch = resolveCanonicalLanguageItem(
+    catalog.map((entry) => entry.canonical),
+    { ...(type ? { type } : {}), korean: query.trim(), english: query.trim(), aliases: [query.trim()] },
+  )?.item.id;
+  const matches = catalog
     .filter(({ id, data }) => {
       const item = itemView(id, data);
       const haystack = [item.korean, item.english, ...(item.aliases ?? []), ...item.tags]
@@ -1008,7 +2042,11 @@ export async function searchLanguageItems(
         .join("\n");
       return (!type || item.type === type) && (!normalizedTag || item.tags.some((value) => value.toLocaleLowerCase() === normalizedTag)) && haystack.includes(normalizedQuery);
     })
-    .sort((left, right) => left.id.localeCompare(right.id))
+    .sort((left, right) => {
+      const leftRank = left.id === canonicalMatch ? 0 : 1;
+      const rightRank = right.id === canonicalMatch ? 0 : 1;
+      return leftRank - rightRank || left.id.localeCompare(right.id);
+    })
     .slice(0, count)
     .map(({ id, data }) => ({
       itemId: id,
@@ -1570,7 +2608,7 @@ export async function getLearnerWorkspace(
   // Historical summaries are transient projections. Current itemProgress rows
   // are deliberately not joined into the compact historical surface.
   const targetItemIds = historical ? [] : workspaceTargetItemIds(snapshot);
-  const [itemSnapshots, progressSnapshots, dueProgress, targetItemSnapshots, targetProgressSnapshots, scenarios, sessions, assessments, contextSnapshot, checkpointHistory, coachingNotes, completedActivityIds] = await Promise.all([
+  const [itemSnapshots, progressSnapshots, dueProgress, targetItemSnapshots, targetProgressSnapshots, scenarios, sessions, assessments, contextSnapshot, checkpointHistory, coachingNotes, completedActivityIds, coachingPreference] = await Promise.all([
     userCollection(firestore, safeUid, "languageItems")
       .orderBy(FieldPath.documentId())
       .limit(MAX_WORKSPACE_ITEMS)
@@ -1593,6 +2631,7 @@ export async function getLearnerWorkspace(
       ? Promise.resolve({ activeCheckpoint: null, notes: [] as LearningNoteView[] })
       : getRelevantLearningNotes(safeUid, firestore),
     historical ? Promise.resolve([] as string[]) : getCompletedActivityIds(safeUid, safeDate, firestore),
+    historical ? Promise.resolve(undefined) : coachingPreferenceRef(firestore, safeUid).get(),
   ]);
   const progressData = new Map<string, RecordLike>(
     progressSnapshots.docs.map((document) => [document.id, serialized(document.data()) as RecordLike]),
@@ -1639,6 +2678,9 @@ export async function getLearnerWorkspace(
       activeCheckpoint: coachingNotes.activeCheckpoint,
       notes: coachingNotes.notes,
       completedActivityIds,
+      ...(typeof coachingPreference?.data?.()?.koreanExposure === "string" || typeof coachingPreference?.data?.()?.koreanExposure === "number"
+        ? { koreanExposurePreference: coachingPreference.data()!.koreanExposure as string | number }
+        : {}),
     },
     conferenceContext: {
       source: contextSnapshot.exists ? "firestore" : "empty",
@@ -1740,6 +2782,9 @@ function compactSkillState(
         1,
       ),
       evidenceCount,
+      // Clear public semantics while retaining `sessionCount` for clients
+      // that read older snapshots.
+      contributingSessionObservationCount: sessionCount,
       sessionCount,
       successfulEvidenceCount,
       failedEvidenceCount,
@@ -1950,6 +2995,8 @@ export type CoachLearningSnapshot = {
   skillState: Record<string, Record<string, unknown>>;
   weakest: string[];
   dueItems: number;
+  /** Bounded deterministic known-but-fragile items; never an AI ranking. */
+  fragileItems: Array<Record<string, unknown>>;
   today: Record<string, unknown>;
   nextBestAction: Record<string, unknown>;
   dueSummary: Record<string, unknown>;
@@ -2011,6 +3058,9 @@ export async function getLearningSnapshot(
     skillState,
     weakest: [...snapshot.weakest],
     dueItems: snapshot.dueItems,
+    fragileItems: Array.isArray(snapshot.fragileItems)
+      ? snapshot.fragileItems.slice(0, 20).map((item) => ({ ...item }))
+      : [],
     today: compactTodayPlan(snapshot, workspace.coaching.completedActivityIds),
     nextBestAction: compactAction(snapshot.nextBestAction),
     dueSummary: compactDueSummary(workspace, asOf),
@@ -2444,7 +3494,15 @@ export async function recordEvidenceBatch(
     for (const [index, item] of items.entries()) {
       const itemId = typeof item.itemId === "string" ? item.itemId : undefined;
       const itemSessionId = typeof item.sessionId === "string" ? item.sessionId : sessionId;
-      const evidenceResult = evidenceResultForType(item.type);
+      const evidenceResult = evidenceOutcomeFor({
+        id: evidenceIds[index]!,
+        type: item.type,
+        ...(item.result ? { result: item.result } : {}),
+        skill: item.skill,
+        source: input.source,
+        ...(item.errorCategory ? { errorCategory: item.errorCategory } : {}),
+        createdAt: timestamp,
+      });
       const evidence: EvidenceValue = {
         id: evidenceIds[index]!,
         type: item.type,
@@ -2453,6 +3511,14 @@ export async function recordEvidenceBatch(
         result: evidenceResult,
         ...(typeof item.confidence === "number" ? { confidence: item.confidence } : {}),
         ...(typeof item.latencyMs === "number" ? { latencyMs: item.latencyMs } : {}),
+        ...(item.elicitation !== undefined ? { elicitation: item.elicitation } : {}),
+        ...(item.supportLevel !== undefined ? { supportLevel: item.supportLevel } : {}),
+        ...(item.context !== undefined ? { context: item.context } : {}),
+        ...(item.selfCorrected !== undefined ? { selfCorrected: item.selfCorrected } : {}),
+        ...(item.errorCategory !== undefined ? { errorCategory: item.errorCategory } : {}),
+        ...(item.producedForm !== undefined ? { producedForm: item.producedForm } : {}),
+        ...(item.targetForm !== undefined ? { targetForm: item.targetForm } : {}),
+        ...(item.correctionLatencyMs !== undefined ? { correctionLatencyMs: item.correctionLatencyMs } : {}),
         source: input.source,
         ...(itemSessionId ? { sessionId: itemSessionId } : {}),
         ...(typeof item.notes === "string" ? { notes: item.notes } : {}),
@@ -2471,6 +3537,14 @@ export async function recordEvidenceBatch(
         ...(itemId ? { itemId } : {}),
         ...(evidence.confidence !== undefined ? { confidence: evidence.confidence } : {}),
         ...(evidence.latencyMs !== undefined ? { latencyMs: evidence.latencyMs } : {}),
+        ...(evidence.elicitation !== undefined ? { elicitation: evidence.elicitation } : {}),
+        ...(evidence.supportLevel !== undefined ? { supportLevel: evidence.supportLevel } : {}),
+        ...(evidence.context !== undefined ? { context: evidence.context } : {}),
+        ...(evidence.selfCorrected !== undefined ? { selfCorrected: evidence.selfCorrected } : {}),
+        ...(evidence.errorCategory !== undefined ? { errorCategory: evidence.errorCategory } : {}),
+        ...(evidence.producedForm !== undefined ? { producedForm: evidence.producedForm } : {}),
+        ...(evidence.targetForm !== undefined ? { targetForm: evidence.targetForm } : {}),
+        ...(evidence.correctionLatencyMs !== undefined ? { correctionLatencyMs: evidence.correctionLatencyMs } : {}),
         ...(itemSessionId ? { sessionId: itemSessionId } : {}),
         ...(evidence.notes ? { notes: evidence.notes } : {}),
       } satisfies RecordLike;
