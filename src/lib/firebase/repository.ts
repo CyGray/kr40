@@ -901,6 +901,8 @@ async function readProjectionInput(
   };
 }
 
+type ProjectionInput = Awaited<ReturnType<typeof readProjectionInput>>;
+
 function missionTimelineForInput(input: {
   asOf: string;
   baselineDates: readonly string[];
@@ -1190,17 +1192,13 @@ function summarySemanticallyEqual(left: FirestoreMap | null, right: FirestoreMap
  * Summary and item progress are caches. Re-running with unchanged durable
  * inputs produces equivalent values and never increments counters.
  */
-export async function rebuildLearnerSummary(
+async function rebuildLearnerSummaryFromInput(
   uid: string,
-  db?: Firestore,
-  asOf?: string,
+  firestore: Firestore,
+  input: ProjectionInput,
+  historicalCutoff: boolean,
+  completedActivityIds?: readonly string[],
 ): Promise<LearnerSummary> {
-  assertUserUid(uid);
-  const firestore = db ?? getFirebaseAdminDb();
-  const rebuildStartedAt = Date.now();
-  const normalizedAsOf = asOf === undefined ? undefined : timestampString(asOf);
-  const historicalCutoff = isHistoricalCutoff(normalizedAsOf, rebuildStartedAt);
-  const input = await readProjectionInput(firestore, uid, normalizedAsOf);
   const mission = missionTimelineForInput(input);
   const planDay = planDayForMission(mission);
   const derivedProgress = progressFromDurableEvidence(input);
@@ -1250,7 +1248,7 @@ export async function rebuildLearnerSummary(
     await summaryRef(firestore, uid).set(summaryPayload);
   }
   if (!historicalCutoff && !mission.isDayZero) {
-    const completedActivityIds = await getCompletedActivityIds(uid, currentDate, firestore);
+    const planCompletedActivityIds = completedActivityIds ?? await getCompletedActivityIds(uid, currentDate, firestore);
     await persistCurrentDailyPlan(uid, firestore, {
       date: currentDate,
       asOf: input.asOf,
@@ -1263,7 +1261,7 @@ export async function rebuildLearnerSummary(
       today: derivedDailyLogs.find((log) => log.date === currentDate)?.minutesByStrand,
       recentSessions: input.sessions,
       recentEvidence: input.evidence,
-      completedActivityIds,
+      completedActivityIds: planCompletedActivityIds,
     });
   }
   // Rebuild may replay an old event stream. Historical replay leaves all
@@ -1286,6 +1284,21 @@ export async function rebuildLearnerSummary(
     }
   }
   return summary;
+}
+
+/** Rebuild compact learner state from the complete durable evidence stream. */
+export async function rebuildLearnerSummary(
+  uid: string,
+  db?: Firestore,
+  asOf?: string,
+): Promise<LearnerSummary> {
+  assertUserUid(uid);
+  const firestore = db ?? getFirebaseAdminDb();
+  const rebuildStartedAt = Date.now();
+  const normalizedAsOf = asOf === undefined ? undefined : timestampString(asOf);
+  const historicalCutoff = isHistoricalCutoff(normalizedAsOf, rebuildStartedAt);
+  const input = await readProjectionInput(firestore, uid, normalizedAsOf);
+  return rebuildLearnerSummaryFromInput(uid, firestore, input, historicalCutoff);
 }
 
 /** Explicit repair entry point for deleted/stale derived state. */
@@ -1399,11 +1412,10 @@ async function readSnapshotData(
 }
 
 async function currentProjectionNeedsRefresh(
-  firestore: Firestore,
-  uid: string,
   date: string,
   summaryData: FirestoreMap | null,
   planData: FirestoreMap | null,
+  progress: readonly ItemProgress[],
 ): Promise<boolean> {
   if (!summaryData || summaryData.version !== 2) return true;
   if (!planData || planData.date !== date) return true;
@@ -1412,15 +1424,16 @@ async function currentProjectionNeedsRefresh(
   if (!summaryUpdatedAt || missionDateFor(summaryUpdatedAt) !== date) return true;
   if (!planUpdatedAt || missionDateFor(planUpdatedAt) !== date) return true;
 
-  // Due state changes with clock even when no durable write occurs. Query only
-  // due progress, then rebuild when cached count crossed boundary.
-  const now = Timestamp.fromDate(new Date());
-  const dueSnapshot = await userCollection(firestore, uid, "itemProgress")
-    .where("dueAt", "<=", now)
-    .get();
-  const dueIds = dueSnapshot.docs.map((snapshot) => snapshot.id).sort();
+  // Due state changes with the clock even when no durable write occurs. The
+  // caller already loaded the complete progress projection, so compare it
+  // directly instead of issuing a second due-item collection query.
+  const now = Date.now();
+  const dueIds = progress
+    .filter((entry) => entry.dueAt !== undefined && Date.parse(entry.dueAt) <= now)
+    .map((entry) => entry.itemId)
+    .sort();
   const cachedDueIds = stringList(summaryData.dueItemIds, 1_000_000).sort();
-  return dueSnapshot.size !== boundedInteger(summaryData.dueItems, 0, 1_000_000) ||
+  return dueIds.length !== boundedInteger(summaryData.dueItems, 0, 1_000_000) ||
     stableJson(dueIds) !== stableJson(cachedDueIds);
 }
 
@@ -1501,7 +1514,12 @@ async function getHistoricalLearningSnapshot(
   );
 }
 
-export async function getLearningSnapshot(uid: string, date = todayDateKey(), db?: Firestore): Promise<LearningSnapshot> {
+async function getLearningSnapshotInternal(
+  uid: string,
+  date: string,
+  db: Firestore | undefined,
+  includeCoaching: boolean,
+): Promise<LearningSnapshot> {
   assertUserUid(uid);
   assertDateKey(date);
   const firestore = db ?? getFirebaseAdminDb();
@@ -1515,17 +1533,20 @@ export async function getLearningSnapshot(uid: string, date = todayDateKey(), db
   const mission = missionTimelineForInput(input);
   const planDay = planDayForMission(mission);
   let current = await readSnapshotData(firestore, uid, date);
+  const [projectionNeedsRefresh, completedActivityIds] = await Promise.all([
+    currentProjectionNeedsRefresh(date, current.summaryData, current.planData, input.progress),
+    getCompletedActivityIds(uid, date, firestore),
+  ]);
   if (
-    await currentProjectionNeedsRefresh(firestore, uid, date, current.summaryData, current.planData) ||
+    projectionNeedsRefresh ||
     (!mission.isDayZero && !planMatchesActiveStudyDay(current.planData, planDay))
   ) {
-    await rebuildLearnerSummary(uid, firestore);
+    await rebuildLearnerSummaryFromInput(uid, firestore, input, false, completedActivityIds);
     current = await readSnapshotData(firestore, uid, date);
   }
-  const [completedActivityIds, coaching] = await Promise.all([
-    getCompletedActivityIds(uid, date, firestore),
-    getRelevantLearningNotes(uid, firestore),
-  ]);
+  const coaching = includeCoaching
+    ? await getRelevantLearningNotes(uid, firestore)
+    : { activeCheckpoint: null, notes: [] as LearningNoteView[] };
   const snapshot = learningSnapshotFromData(
     date,
     current.summaryData,
@@ -1536,15 +1557,18 @@ export async function getLearningSnapshot(uid: string, date = todayDateKey(), db
   );
   return {
     ...snapshot,
-    coaching: {
-      activeCheckpoint: coaching.activeCheckpoint,
-      recentNotes: coaching.notes,
-    },
+    ...(includeCoaching
+      ? { coaching: { activeCheckpoint: coaching.activeCheckpoint, recentNotes: coaching.notes } }
+      : {}),
   };
 }
 
+export async function getLearningSnapshot(uid: string, date = todayDateKey(), db?: Firestore): Promise<LearningSnapshot> {
+  return getLearningSnapshotInternal(uid, date, db, true);
+}
+
 export async function getTodayPlan(uid: string, date = todayDateKey(), db?: Firestore): Promise<TodayPlan> {
-  return (await getLearningSnapshot(uid, date, db)).today;
+  return (await getLearningSnapshotInternal(uid, date, db, false)).today;
 }
 
 /**

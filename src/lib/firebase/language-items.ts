@@ -333,10 +333,11 @@ function operationResult(data: Record<string, unknown> | undefined): UpsertLangu
  * Create or enrich a bounded mission item batch. Existing canonical content is
  * never overwritten by an alias request; aliases/tags are only merged.
  */
-export async function upsertLanguageItems(
+async function upsertLanguageItemsInternal(
   uid: string,
   input: UpsertLanguageItemsInput,
   db: Firestore = getFirebaseAdminDb(),
+  existingItems?: readonly LearningItem[],
 ): Promise<UpsertLanguageItemsResult> {
   const safeUid = assertUserUid(uid);
   const key = assertDocumentId(input.idempotencyKey, "idempotency key");
@@ -361,10 +362,21 @@ export async function upsertLanguageItems(
       conferenceRelevance: item.conferenceRelevance,
     })),
   });
-  const existingSnapshot = await userCollection(db, safeUid, "languageItems").get();
-  const existing = existingSnapshot.docs.map((document) =>
-    learningItemFromFirestore(document.data() as Record<string, unknown>, document.id),
-  );
+  const idempotency = idempotencyRef(db, safeUid, key);
+  const existingOperation = await idempotency.get();
+  if (existingOperation.exists) {
+    const data = existingOperation.data() as Record<string, unknown> | undefined;
+    if (data?.operation !== "upsert_language_items") throw new Error("Idempotency key payload conflict");
+    assertRequestHash(data?.requestHash, payloadHash);
+    const result = operationResult(data);
+    if (!result) throw new Error("Idempotency record is incomplete");
+    return { ...result, duplicate: true };
+  }
+  const existing = existingItems !== undefined
+    ? [...existingItems]
+    : (await userCollection(db, safeUid, "languageItems").get()).docs.map((document) =>
+      learningItemFromFirestore(document.data() as Record<string, unknown>, document.id),
+    );
   const resolvedGroups = new Map<string, { existing?: LearningItem; requested: StoredItem[] }>();
   // Resolve sequentially against existing and earlier requested items so two
   // differently formatted aliases in one batch cannot create twins.
@@ -380,8 +392,6 @@ export async function upsertLanguageItems(
     }
     if (!resolvedItem) resolverCandidates.push(requestedItem);
   }
-  const idempotency = idempotencyRef(db, safeUid, key);
-
   return db.runTransaction(async (transaction) => {
     const duplicate = await transaction.get(idempotency);
     if (duplicate.exists) {
@@ -442,4 +452,22 @@ export async function upsertLanguageItems(
     });
     return result;
   });
+}
+
+export async function upsertLanguageItems(
+  uid: string,
+  input: UpsertLanguageItemsInput,
+  db: Firestore = getFirebaseAdminDb(),
+): Promise<UpsertLanguageItemsResult> {
+  return upsertLanguageItemsInternal(uid, input, db);
+}
+
+/** Internal server-side variant for callers that already loaded the complete catalog. */
+export async function upsertLanguageItemsWithCatalog(
+  uid: string,
+  input: UpsertLanguageItemsInput,
+  db: Firestore,
+  existingItems: readonly LearningItem[],
+): Promise<UpsertLanguageItemsResult> {
+  return upsertLanguageItemsInternal(uid, input, db, existingItems);
 }

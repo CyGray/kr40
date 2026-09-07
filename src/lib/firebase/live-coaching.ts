@@ -29,6 +29,7 @@ import {
   getActiveCoachingSession,
   getLearnerWorkspace,
   getLearningSnapshot as getCoachLearningSnapshot,
+  compactLearningSnapshotFromWorkspace,
   recordEvidenceBatch,
   startCoachingSession,
   finishCoachingSession,
@@ -41,7 +42,7 @@ import {
 } from "./coach-repository";
 import {
   resolveCanonicalLanguageItem,
-  upsertLanguageItems,
+  upsertLanguageItemsWithCatalog,
   type CanonicalLanguageItemQuery,
   type LanguageItemUpsert,
 } from "./language-items";
@@ -58,7 +59,6 @@ import {
 import { learningItemFromFirestore } from "./progress";
 import { assertRequestHash, requestHash } from "../../server/retry-integrity";
 
-const MAX_CATALOG_ITEMS_FOR_COACHING = 500;
 const MAX_TURN_OBSERVATIONS = 30;
 const MAX_TURN_IDS_PER_SESSION = 120;
 
@@ -356,20 +356,13 @@ function mergeTurnMetrics(existing: RecordLike | undefined, incoming: CoachingTu
 }
 
 async function catalogItems(firestore: Firestore, uid: string): Promise<LearningItem[]> {
-  const snapshot = await userCollection(firestore, uid, "languageItems")
-    .limit(MAX_CATALOG_ITEMS_FOR_COACHING)
-    .get();
+  const snapshot = await userCollection(firestore, uid, "languageItems").get();
   return snapshot.docs.map((document) =>
     learningItemFromFirestore(document.data() as RecordLike, document.id),
   );
 }
 
-/**
- * The coaching turn deliberately reads only its bounded set of explicit or
- * newly-resolved IDs outside the compact catalog.  This preserves bounded live
- * requests while ensuring that an established canonical item beyond the first
- * catalog page is never mistaken for a new item or assigned a guessed type.
- */
+/** Explicit IDs use point reads; inline turns share one complete catalog read with canonical upsert resolution. */
 async function languageItemsById(
   firestore: Firestore,
   uid: string,
@@ -399,20 +392,22 @@ async function resolveTurnItems(
   firestore: Firestore,
 ): Promise<{ itemIds: string[]; createdItemIds: string[]; itemTypes: LearningItemType[] }> {
   const inline = input.observations.filter((observation) => !observation.item.itemId);
-  const before = await catalogItems(firestore, uid);
   const explicitIds = input.observations.flatMap((observation) =>
     observation.item.itemId ? [assertDocumentId(observation.item.itemId, "item ID")] : [],
   );
-  const explicitItems = await languageItemsById(firestore, uid, explicitIds);
+  const [before, explicitItems] = await Promise.all([
+    inline.length > 0 ? catalogItems(firestore, uid) : Promise.resolve([] as LearningItem[]),
+    languageItemsById(firestore, uid, explicitIds),
+  ]);
   let upserted: Array<{ itemId: string; created: boolean }> = [];
   let upsertedItems: LearningItem[] = [];
   if (inline.length > 0) {
     const items = inline.map((observation) => materializeInlineItem(observation.item));
-    const result = await upsertLanguageItems(uid, {
+    const result = await upsertLanguageItemsWithCatalog(uid, {
       idempotencyKey: childIdempotencyKey(input.idempotencyKey, "catalog"),
       source: input.source,
       items,
-    }, firestore);
+    }, firestore, before);
     upserted = result.items;
     upsertedItems = await languageItemsById(firestore, uid, result.items.map((item) => item.itemId));
   }
@@ -605,11 +600,11 @@ export async function buildCoachingPacket(
 ): Promise<CoachingPacket> {
   const safeUid = assertUserUid(uid);
   const firestore = db ?? getFirebaseAdminDb();
-  const [snapshot, workspace, exposurePreference] = await Promise.all([
-    getCoachLearningSnapshot(safeUid, session.missionDate, firestore),
-    getLearnerWorkspace(safeUid, session.missionDate, firestore),
+  const [workspace, exposurePreference] = await Promise.all([
+    getLearnerWorkspace(safeUid, session.missionDate, firestore, { includeHistory: false }),
     getKoreanExposurePreference(safeUid, firestore),
   ]);
+  const snapshot = compactLearningSnapshotFromWorkspace(workspace);
   const snapshotRecord = snapshot as unknown as RecordLike;
   const fragileItems = compactFragileItems(snapshotRecord);
   const bundles = scenarioBundles(workspace, fragileItems);
@@ -886,10 +881,8 @@ export async function getListeningDrill(
   if (active && !active.exists) throw new Error("Coaching session not found");
   const sessionDate = active?.exists ? iso(active.data()?.missionDate) ?? iso(active.data()?.startedAt) : undefined;
   const date = sessionDate ? sessionDate.slice(0, 10) : undefined;
-  const [workspace, snapshot] = await Promise.all([
-    getLearnerWorkspace(safeUid, date, firestore),
-    getCoachLearningSnapshot(safeUid, date, firestore),
-  ]);
+  const workspace = await getLearnerWorkspace(safeUid, date, firestore, { includeHistory: false });
+  const snapshot = compactLearningSnapshotFromWorkspace(workspace);
   const scenario = selectListeningScenario(workspace, scenarioId);
   if (scenarioId && !scenario) throw new Error("Listening scenario not found");
   const supported = knownKorean(workspace);

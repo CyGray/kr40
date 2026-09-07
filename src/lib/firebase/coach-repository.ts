@@ -2426,7 +2426,8 @@ export async function saveConferenceContext(
     });
     return writeResult;
   });
-  await rebuildLearnerSummary(validated.uid, firestore);
+  // Conference context is read directly by the coach workspace and is not an
+  // input to the learner projection, so this write needs no full replay.
   return result;
 }
 
@@ -2594,10 +2595,15 @@ function workspaceTargetItemIds(
   return ids;
 }
 
+type LearnerWorkspaceOptions = {
+  includeHistory?: boolean;
+};
+
 export async function getLearnerWorkspace(
   uid: string,
   date = todayDateKey(),
   db?: Firestore,
+  options: LearnerWorkspaceOptions = {},
 ): Promise<LearnerWorkspace> {
   const safeUid = assertUserUid(uid);
   const safeDate = assertDateKey(date);
@@ -2605,52 +2611,70 @@ export async function getLearnerWorkspace(
   const asOf = missionCutoffForDate(safeDate);
   const snapshot = await getRepositoryLearningSnapshot(safeUid, safeDate, firestore);
   const historical = safeDate !== todayDateKey();
+  const includeHistory = options.includeHistory !== false;
   // Historical summaries are transient projections. Current itemProgress rows
   // are deliberately not joined into the compact historical surface.
   const targetItemIds = historical ? [] : workspaceTargetItemIds(snapshot);
-  const [itemSnapshots, progressSnapshots, dueProgress, targetItemSnapshots, targetProgressSnapshots, scenarios, sessions, assessments, contextSnapshot, checkpointHistory, coachingNotes, completedActivityIds, coachingPreference] = await Promise.all([
+  const [itemSnapshots, progressSnapshots, dueProgress, scenarios, sessions, assessments, contextSnapshot, checkpointHistory, coachingNotes, completedActivityIds, coachingPreference] = await Promise.all([
     userCollection(firestore, safeUid, "languageItems")
       .orderBy(FieldPath.documentId())
       .limit(MAX_WORKSPACE_ITEMS)
       .get(),
-    userCollection(firestore, safeUid, "itemProgress")
-      .orderBy(FieldPath.documentId())
-      .limit(MAX_WORKSPACE_ITEMS)
-      .get(),
+    historical
+      ? Promise.resolve(null)
+      : userCollection(firestore, safeUid, "itemProgress")
+        .orderBy(FieldPath.documentId())
+        .limit(MAX_WORKSPACE_ITEMS)
+        .get(),
     historical
       ? Promise.resolve([] as DueProgressRecord[])
       : readDueProgressItems(firestore, safeUid, asOf, MAX_WORKSPACE_DUE_ITEMS),
-    Promise.all(targetItemIds.map((itemId) => languageItemRef(firestore, safeUid, itemId).get())),
-    Promise.all(targetItemIds.map((itemId) => itemProgressRef(firestore, safeUid, itemId).get())),
     readWorkspaceScenarios(firestore, safeUid),
     readWorkspaceSessions(firestore, safeUid, asOf),
     readWorkspaceAssessments(firestore, safeUid, asOf),
     readConferenceContextSnapshot(firestore, safeUid),
-    getDailyCheckpointHistory(safeUid, { endDate: safeDate, days: MAX_WORKSPACE_HISTORY_DAYS }, firestore),
+    includeHistory
+      ? getDailyCheckpointHistory(safeUid, { endDate: safeDate, days: MAX_WORKSPACE_HISTORY_DAYS }, firestore)
+      : Promise.resolve([] as DailyLearnerCheckpoint[]),
     historical
       ? Promise.resolve({ activeCheckpoint: null, notes: [] as LearningNoteView[] })
-      : getRelevantLearningNotes(safeUid, firestore),
-    historical ? Promise.resolve([] as string[]) : getCompletedActivityIds(safeUid, safeDate, firestore),
+      : snapshot.coaching
+        ? Promise.resolve({
+          activeCheckpoint: snapshot.coaching.activeCheckpoint,
+          notes: snapshot.coaching.recentNotes,
+        })
+        : getRelevantLearningNotes(safeUid, firestore),
+    historical
+      ? Promise.resolve([] as string[])
+      : snapshot.today.completedActivityIds ?? getCompletedActivityIds(safeUid, safeDate, firestore),
     historical ? Promise.resolve(undefined) : coachingPreferenceRef(firestore, safeUid).get(),
   ]);
   const progressData = new Map<string, RecordLike>(
-    progressSnapshots.docs.map((document) => [document.id, serialized(document.data()) as RecordLike]),
+    (progressSnapshots?.docs ?? []).map((document) => [document.id, serialized(document.data()) as RecordLike]),
   );
   const itemData = new Map<string, RecordLike>(
     itemSnapshots.docs.map((document) => [document.id, serialized(document.data()) as RecordLike]),
   );
-  for (const [index, itemId] of targetItemIds.entries()) {
-    const itemSnapshot = targetItemSnapshots[index];
-    if (itemSnapshot?.exists) itemData.set(itemId, serialized(itemSnapshot.data() ?? {}) as RecordLike);
-    const progressSnapshot = targetProgressSnapshots[index];
-    if (progressSnapshot?.exists) progressData.set(itemId, serialized(progressSnapshot.data() ?? {}) as RecordLike);
-  }
-  if (historical) progressData.clear();
   const dueIds = dueProgress.map(({ id }) => id);
   for (const due of dueProgress) {
     if (due.itemData) itemData.set(due.id, due.itemData);
     progressData.set(due.id, due.data);
   }
+  const missingTargetItemIds = targetItemIds.filter((itemId) => !itemData.has(itemId));
+  const missingTargetProgressIds = targetItemIds.filter((itemId) => !progressData.has(itemId));
+  const [targetItemSnapshots, targetProgressSnapshots] = await Promise.all([
+    Promise.all(missingTargetItemIds.map((itemId) => languageItemRef(firestore, safeUid, itemId).get())),
+    Promise.all(missingTargetProgressIds.map((itemId) => itemProgressRef(firestore, safeUid, itemId).get())),
+  ]);
+  for (const [index, itemId] of missingTargetItemIds.entries()) {
+    const itemSnapshot = targetItemSnapshots[index];
+    if (itemSnapshot?.exists) itemData.set(itemId, serialized(itemSnapshot.data() ?? {}) as RecordLike);
+  }
+  for (const [index, itemId] of missingTargetProgressIds.entries()) {
+    const progressSnapshot = targetProgressSnapshots[index];
+    if (progressSnapshot?.exists) progressData.set(itemId, serialized(progressSnapshot.data() ?? {}) as RecordLike);
+  }
+  if (historical) progressData.clear();
   const targetSet = new Set(targetItemIds);
   const dueIdsOutsideTargets = dueIds.filter((itemId) => !targetSet.has(itemId));
   const selectedIds = [...new Set([
@@ -3013,12 +3037,9 @@ export type CoachLearningSnapshot = {
 };
 
 /** Compact one-call coach context. Durable evidence and derived scores stay read-only here. */
-export async function getLearningSnapshot(
-  uid: string,
-  date = todayDateKey(),
-  db?: Firestore,
-): Promise<CoachLearningSnapshot> {
-  const workspace = await getLearnerWorkspace(uid, date, db);
+export function compactLearningSnapshotFromWorkspace(
+  workspace: LearnerWorkspace,
+): CoachLearningSnapshot {
   const snapshot = workspace.snapshot;
   const phase = coachPhaseForDay(snapshot.day);
   const asOf = missionCutoffForDate(workspace.date);
@@ -3085,6 +3106,15 @@ export async function getLearningSnapshot(
       }
       : null,
   };
+}
+
+export async function getLearningSnapshot(
+  uid: string,
+  date = todayDateKey(),
+  db?: Firestore,
+): Promise<CoachLearningSnapshot> {
+  const workspace = await getLearnerWorkspace(uid, date, db, { includeHistory: false });
+  return compactLearningSnapshotFromWorkspace(workspace);
 }
 
 function scoreConfidence(score: number): number {
