@@ -8,6 +8,8 @@
 # Local tooling
 /.vercel
 /.firebase
+/.commandcode
+/.codegraph
 firebase-debug.log*
 firestore-debug.log*
 npm-debug.log*

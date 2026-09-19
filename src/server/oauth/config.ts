@@ -1,6 +1,11 @@
 export const OAUTH_SCOPES = ["kr40:read", "kr40:write"] as const;
 export type OAuthScope = (typeof OAUTH_SCOPES)[number];
 
+const CONFIDENTIAL_CLIENT_ID_MAX_LENGTH = 128;
+const CONFIDENTIAL_CLIENT_SECRET_MIN_LENGTH = 16;
+const CONFIDENTIAL_REDIRECT_LIMIT = 8;
+const CONFIDENTIAL_REDIRECT_MAX_LENGTH = 2048;
+
 export const OAUTH_CODE_TTL_SECONDS = 5 * 60;
 export const OAUTH_ACCESS_TTL_SECONDS = 60 * 60;
 export const OAUTH_REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60;
@@ -72,4 +77,66 @@ export function parseOAuthScopes(raw: string | undefined): OAuthScope[] {
 
 export function isOAuthScope(value: string): value is OAuthScope {
   return (OAUTH_SCOPES as readonly string[]).includes(value);
+}
+
+export type ConfidentialOAuthClient = {
+  clientId: string;
+  clientSecret: string;
+  redirectUris: string[];
+};
+
+/** Normalize a redirect URI so allow-listing is exact but format-stable. */
+export function normalizeRedirectUri(raw: string): string | undefined {
+  if (raw.length === 0 || raw.length > CONFIDENTIAL_REDIRECT_MAX_LENGTH) return undefined;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.hash) return undefined;
+  return url.href;
+}
+
+function confidentialRedirectUris(raw: string | undefined): string[] {
+  const values = (raw ?? "").split(/[\s,]+/u).filter(Boolean);
+  if (values.length === 0 || values.length > CONFIDENTIAL_REDIRECT_LIMIT) {
+    throw new Error("KR40_OAUTH_REDIRECT_URIS must list the registered client redirect URIs");
+  }
+  const redirectUris: string[] = [];
+  for (const value of values) {
+    const normalized = normalizeRedirectUri(value);
+    if (!normalized) throw new Error("Invalid confidential OAuth redirect URI");
+    redirectUris.push(normalized);
+  }
+  return redirectUris;
+}
+
+/**
+ * User-defined confidential client for non-CIMD clients (for example a Gemini
+ * custom MCP app). The id and secret are configured together and server-only.
+ */
+export function getConfidentialOAuthClient(): ConfidentialOAuthClient | undefined {
+  const clientId = value("KR40_OAUTH_CLIENT_ID");
+  const clientSecret = value("KR40_OAUTH_CLIENT_SECRET");
+  if (!clientId && !clientSecret) return undefined;
+  if (!clientId || !clientSecret) {
+    throw new Error("KR40_OAUTH_CLIENT_ID and KR40_OAUTH_CLIENT_SECRET must be set together");
+  }
+  if (clientId.length > CONFIDENTIAL_CLIENT_ID_MAX_LENGTH || /[\s:/]/u.test(clientId)) {
+    throw new Error("Invalid confidential OAuth client id");
+  }
+  if (clientSecret.length < CONFIDENTIAL_CLIENT_SECRET_MIN_LENGTH) {
+    throw new Error("Invalid confidential OAuth client secret");
+  }
+  return { clientId, clientSecret, redirectUris: confidentialRedirectUris(value("KR40_OAUTH_REDIRECT_URIS")) };
+}
+
+/** Metadata must never fail on missing configuration: report support only when usable. */
+export function hasConfidentialOAuthClient(): boolean {
+  try {
+    return getConfidentialOAuthClient() !== undefined;
+  } catch {
+    return false;
+  }
 }

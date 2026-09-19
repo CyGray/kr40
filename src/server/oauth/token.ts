@@ -1,13 +1,16 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { Firestore } from "firebase-admin/firestore";
 
 import { validateClientMetadataUrl } from "./client-metadata";
 import {
   OAUTH_ACCESS_TTL_SECONDS,
   OAUTH_SCOPES,
+  getConfidentialOAuthClient,
   getOAuthOrigin,
   oauthResource,
   oauthScopesString,
   parseOAuthScopes,
+  type ConfidentialOAuthClient,
   type OAuthScope,
 } from "./config";
 import { OAuthProtocolError, oauthErrorResponse } from "./errors";
@@ -50,6 +53,59 @@ function assertPublicClientRequest(request: Request, form: URLSearchParams): voi
   if (request.headers.get("authorization")) throw new OAuthProtocolError("invalid_client", "Public clients must not use client authentication");
   for (const field of ["client_secret", "client_assertion", "client_assertion_type"]) {
     if (formValue(form, field) !== undefined) throw new OAuthProtocolError("invalid_client", "Public clients must not send client credentials");
+  }
+}
+
+function secretsMatch(actual: string, expected: string): boolean {
+  const actualBytes = createHash("sha256").update(actual, "utf8").digest();
+  const expectedBytes = createHash("sha256").update(expected, "utf8").digest();
+  return timingSafeEqual(actualBytes, expectedBytes);
+}
+
+/** RFC 6749 §2.3.1 allows form-encoding both halves of the Basic credential. */
+function decodeClientCredential(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function basicCredentials(request: Request): { clientId: string; clientSecret: string } | undefined {
+  const header = request.headers.get("authorization")?.trim();
+  if (!header) return undefined;
+  const match = /^Basic[ \t]+(.+)$/iu.exec(header);
+  if (!match) throw new OAuthProtocolError("invalid_client", "Unsupported client authentication method");
+  const decoded = Buffer.from(match[1]!, "base64").toString("utf8");
+  const separator = decoded.indexOf(":");
+  if (separator < 0) throw new OAuthProtocolError("invalid_client", "Invalid client authentication");
+  return {
+    clientId: decodeClientCredential(decoded.slice(0, separator)),
+    clientSecret: decodeClientCredential(decoded.slice(separator + 1)),
+  };
+}
+
+function assertConfidentialClient(
+  request: Request,
+  form: URLSearchParams,
+  client: ConfidentialOAuthClient,
+): void {
+  const basic = basicCredentials(request);
+  const formSecret = formValue(form, "client_secret");
+  if (basic && formSecret !== undefined) {
+    throw new OAuthProtocolError("invalid_client", "Multiple client authentication methods are not allowed");
+  }
+  if (basic) {
+    if (basic.clientId !== client.clientId || !secretsMatch(basic.clientSecret, client.clientSecret)) {
+      throw new OAuthProtocolError("invalid_client", "Invalid client credentials");
+    }
+    return;
+  }
+  if (formSecret === undefined) {
+    throw new OAuthProtocolError("invalid_client", "Client authentication is required");
+  }
+  if (!secretsMatch(formSecret, client.clientSecret)) {
+    throw new OAuthProtocolError("invalid_client", "Invalid client credentials");
   }
 }
 
@@ -103,12 +159,22 @@ export async function handleOAuthTokenRequest(
 ): Promise<Response> {
   try {
     const form = await readForm(request);
-    assertPublicClientRequest(request, form);
     const grantType = required(form, "grant_type");
     const clientId = required(form, "client_id");
-    assertClientId(clientId);
+    const confidentialClient = getConfidentialOAuthClient();
+    const isConfidentialClient = confidentialClient !== undefined && confidentialClient.clientId === clientId;
+    if (isConfidentialClient) {
+      assertConfidentialClient(request, form, confidentialClient);
+    } else {
+      assertPublicClientRequest(request, form);
+      assertClientId(clientId);
+    }
     const origin = getOAuthOrigin(request);
-    const resource = required(form, "resource");
+    // The grant record already binds the canonical resource; RFC 8707 omission
+    // is accepted for the configured client, a mismatched value never is.
+    const resource = isConfidentialClient
+      ? formValue(form, "resource") ?? oauthResource(origin)
+      : required(form, "resource");
     if (resource !== oauthResource(origin)) {
       throw new OAuthProtocolError("invalid_grant", "Invalid resource");
     }

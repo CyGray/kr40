@@ -97,10 +97,14 @@ KR40_USER_UID=
 # Required for remote OAuth metadata/redirect validation; omit for local-only work.
 KR40_PUBLIC_ORIGIN=
 
-# Optional user-defined ChatGPT OAuth client (set both together). The token
-# endpoint uses client_secret_basic; keep the secret server-only.
+# Optional user-defined OAuth confidential client for non-CIMD clients such as
+# the Gemini web app (set both together). The token endpoint accepts
+# client_secret_basic/client_secret_post; keep the secret server-only.
 KR40_OAUTH_CLIENT_ID=
 KR40_OAUTH_CLIENT_SECRET=
+# Exact HTTPS redirect URIs registered for that client (space or comma
+# separated); required whenever the client id/secret pair is set.
+KR40_OAUTH_REDIRECT_URIS=
 
 # Optional compatibility bearer for non-OAuth MCP clients. Never use this for
 # ChatGPT OAuth, and never put it in a URL or tool argument.
@@ -139,7 +143,7 @@ Store the result only in `KR40_MCP_BEARER_TOKEN` on the local server/Vercel. Rot
 6. Configure one Admin credential path: the `FIREBASE_*` triplet, the `FIREBASE_ADMIN_*` aliases, ADC, or managed runtime credentials. Keep private-key newline handling as described above.
 7. Deploy the app, sign in once with the intended Google account, then find that account's UID in Firebase Console → Authentication → Users. Copy the UID exactly into server-only `KR40_USER_UID`.
 8. Set `KR40_PUBLIC_ORIGIN` to the exact HTTPS origin serving the app (for this deployment, `https://kr.kyleuy.com`). Do not add a trailing slash or a path.
-9. Keep `KR40_USER_UID` server-only. OAuth uses opaque server-managed state; no OAuth signing key or access-token value belongs in `.env.local`. For user-defined ChatGPT OAuth, set `KR40_OAUTH_CLIENT_ID` and `KR40_OAUTH_CLIENT_SECRET` together and keep both server-only.
+9. Keep `KR40_USER_UID` server-only. OAuth uses opaque server-managed state; no OAuth signing key or access-token value belongs in `.env.local`. For the user-defined confidential client, set `KR40_OAUTH_CLIENT_ID`, `KR40_OAUTH_CLIENT_SECRET`, and `KR40_OAUTH_REDIRECT_URIS` together and keep the secret server-only.
 10. If a non-OAuth MCP client still needs compatibility, set a long random `KR40_MCP_BEARER_TOKEN`; keep it server-only and rotate it if exposed.
 
 The production auth guard fails closed when `KR40_USER_UID` is missing and accepts only the configured Google account. Local development and emulator tests may omit the UID when emulator routing is explicit.
@@ -153,7 +157,7 @@ Set the same variables in the Vercel project settings (Project → Settings → 
 - `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY`, or the `FIREBASE_ADMIN_*` aliases
 - `KR40_USER_UID`
 - `KR40_PUBLIC_ORIGIN` (for production, `https://kr.kyleuy.com`)
-- optional `KR40_OAUTH_CLIENT_ID` and `KR40_OAUTH_CLIENT_SECRET` together for user-defined ChatGPT OAuth (`client_secret_basic`); keep both server-only
+- optional `KR40_OAUTH_CLIENT_ID`, `KR40_OAUTH_CLIENT_SECRET`, and `KR40_OAUTH_REDIRECT_URIS` together for the user-defined confidential client (`client_secret_basic`/`client_secret_post`, used by the Gemini web app custom MCP app); keep the secret server-only
 - optional `KR40_MCP_BEARER_TOKEN` only for legacy/non-OAuth MCP clients
 - no `FIRESTORE_EMULATOR_HOST`, `FIREBASE_AUTH_EMULATOR_HOST`, or local ADC path in production
 
@@ -207,9 +211,9 @@ ChatGPT connector actions:
 4. In Advanced authentication, use the public-client/CIMD flow with PKCE. Let ChatGPT provide its client metadata URL (`client_id`) and redirect URI; use `S256` PKCE. Do not enter a client secret, bearer token, or a manually invented redirect URI.
 5. Complete the browser authorization/consent flow, then confirm the connection exposes KR40 tools. Start coaching with `get_learning_snapshot`.
 
-### User-defined ChatGPT OAuth client mode
+### User-defined confidential client mode (ChatGPT and Gemini)
 
-Use this mode when ChatGPT's custom connector form asks for a client ID and client secret instead of a client-metadata URL. Configure both `KR40_OAUTH_CLIENT_ID` and `KR40_OAUTH_CLIENT_SECRET` on the server; the token endpoint authenticates this confidential client with `client_secret_basic`. Never commit or paste a real secret into source control or documentation.
+Use this mode when a client asks for a client ID and client secret instead of a client-metadata URL (ChatGPT advanced authentication, or the Gemini web app when the server does not support dynamic client registration). Configure `KR40_OAUTH_CLIENT_ID`, `KR40_OAUTH_CLIENT_SECRET`, and `KR40_OAUTH_REDIRECT_URIS` on the server; the token endpoint authenticates this confidential client with `client_secret_basic` or `client_secret_post`. Never commit or paste a real secret into source control or documentation.
 
 Enter these exact fields in ChatGPT:
 
@@ -223,6 +227,18 @@ Enter these exact fields in ChatGPT:
 - Client ID/secret: the matching values configured as `KR40_OAUTH_CLIENT_ID` / `KR40_OAUTH_CLIENT_SECRET`
 
 Callback semantics: ChatGPT supplies the callback/redirect URI for its connector. Register that exact URI for the configured client; do not invent one, substitute `/mcp`, or use the authorization URL as the callback. ChatGPT sends the exact `redirect_uri` with the authorization request and reuses it for the authorization-code exchange. The server returns the one-use code to that callback with `code`, `state`, and issuer context; ChatGPT then exchanges it at `/oauth/token` with the same client ID, callback, and PKCE verifier using `client_secret_basic`. Keep public CIMD mode above when ChatGPT can provide its own client-metadata URL; do not mix the two modes' client credentials.
+
+### Gemini web app custom MCP app
+
+The Gemini web app connects a custom MCP app from its MCP server URL (Settings → Connected Apps, or Personal Intelligence → Custom MCP). Gemini attempts dynamic client registration only when the authorization server advertises a `registration_endpoint`; KR40 does not, so use the manual-credentials path:
+
+- MCP server URL: `https://kr.kyleuy.com/mcp`
+- Client ID: the server-only `KR40_OAUTH_CLIENT_ID` value (not a URL)
+- Client secret: the server-only `KR40_OAUTH_CLIENT_SECRET` value, 16+ characters
+- Registration URL: none; leave it blank
+- PKCE: `S256`
+
+Set `KR40_OAUTH_REDIRECT_URIS` to the exact redirect URI Gemini presents. It is visible as the `redirect_uri` query parameter on the KR40 consent page address, and the server rejects any redirect URI that is not on the list. The configured client may omit the RFC 8707 `resource` parameter; when present it must equal `https://kr.kyleuy.com/mcp`. Authorization codes stay bound to the client, redirect URI, PKCE verifier, and resource, and the token endpoint authenticates this client with `client_secret_basic` or `client_secret_post`.
 
 OAuth clients must use exact registered redirect URIs and the server-approved resource. Authorization codes cannot be replayed; refresh tokens rotate and reuse of an old token is rejected. If the connector reports a metadata, redirect, resource, or PKCE error, fix the deployment/client configuration; do not disable these checks.
 

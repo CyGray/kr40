@@ -3,14 +3,17 @@ export {
   OAUTH_CODE_TTL_SECONDS,
   OAUTH_REFRESH_TTL_SECONDS,
   OAUTH_SCOPES,
+  getConfidentialOAuthClient,
   getOAuthOrigin,
+  hasConfidentialOAuthClient,
+  normalizeRedirectUri,
   oauthIssuer,
   oauthResource,
   oauthScopesString,
   parseOAuthScopes,
   normalizeOAuthOrigin,
 } from "./config";
-export type { OAuthScope, OAuthOriginInput } from "./config";
+export type { ConfidentialOAuthClient, OAuthScope, OAuthOriginInput } from "./config";
 export { codeChallengeForVerifier, isValidCodeVerifier, isValidS256Challenge, verifyS256CodeVerifier } from "./pkce";
 export { fetchClientMetadata, validateClientMetadataUrl } from "./client-metadata";
 export type { ClientMetadata, ClientMetadataFetchOptions } from "./client-metadata";
