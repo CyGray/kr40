@@ -36,7 +36,7 @@ Use the configured CodeGraph MCP server for structural questions: symbol definit
 
 ## v1 implementation surface
 
-Six authenticated PWA flow groups exist: bootstrap; workspace/snapshot; session/evidence/review writes; conversation assessment/boss battle; conference context; export. MCP exposes 15 narrow tools, including atomic evidence batching. Remote MCP uses standards-based OAuth 2.1 authorization code + PKCE with public CIMD and user-defined confidential-client modes (static bearer compatibility remains only for non-OAuth clients); Google Firebase Auth supplies browser ID tokens; server verifies tokens and derives UID. Firebase Admin uses service-account env values, ADC, or managed Google credentials. See `README.md` for setup, emulator commands, env names, history/export schema, OAuth connector steps, and cache rules.
+Six authenticated PWA flow groups exist: bootstrap; workspace/snapshot; session/evidence/review writes; conversation assessment/boss battle; conference context; export. MCP exposes 18 narrow tools, including bounded language-item upserts, explicit daily-activity completion, checkpoint notes, and atomic evidence batching. Remote MCP uses standards-based OAuth 2.1 authorization code + PKCE with public CIMD and user-defined confidential-client modes (static bearer compatibility remains only for non-OAuth clients); Google Firebase Auth supplies browser ID tokens; server verifies tokens and derives UID. Firebase Admin uses service-account env values, ADC, or managed Google credentials. See `README.md` for setup, emulator commands, env names, history/export schema, OAuth connector steps, and cache rules.
 
 ## Safety and scope
 
