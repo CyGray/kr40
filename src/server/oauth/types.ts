@@ -9,6 +9,7 @@ export type OAuthClientOptions = {
   origin?: string;
   now?: Date;
   fetchFn?: typeof fetch;
+  db?: Firestore;
 };
 
 export type ValidatedAuthorizationRequest = {

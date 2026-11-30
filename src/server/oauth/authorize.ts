@@ -15,6 +15,7 @@ import {
 import { OAuthProtocolError } from "./errors";
 import { isValidS256Challenge } from "./pkce";
 import { createAuthorizationCodeRecord } from "./store";
+import { getRegisteredGeminiClient, isGeminiRegisteredId } from "./registration";
 import type {
   AuthorizationRequestParams,
   IssueAuthorizationCodeInput,
@@ -65,6 +66,10 @@ export async function validateAuthorizationRequest(
   const clientId = required(params, "client_id");
   const confidentialClient = getConfidentialOAuthClient();
   const isConfidentialClient = confidentialClient !== undefined && confidentialClient.clientId === clientId;
+  const registered = isGeminiRegisteredId(clientId) ? await getRegisteredGeminiClient(clientId, options.db) : undefined;
+  if (isGeminiRegisteredId(clientId) && !registered) {
+    throw new OAuthProtocolError("invalid_request", "Unknown registered public client");
+  }
 
   const redirectUri = required(params, "redirect_uri");
   let clientMetadata: ClientMetadata;
@@ -74,6 +79,11 @@ export async function validateAuthorizationRequest(
       throw new OAuthProtocolError("invalid_request", "redirect_uri is not registered for this client");
     }
     clientMetadata = { clientId, redirectUris: confidentialClient.redirectUris };
+  } else if (registered) {
+    if (!registered.redirectUris.includes(redirectUri)) {
+      throw new OAuthProtocolError("invalid_request", "redirect_uri is not registered for this client");
+    }
+    clientMetadata = { clientId, redirectUris: registered.redirectUris, scope: registered.scope };
   } else {
     try {
       validateClientMetadataUrl(clientId);
@@ -100,7 +110,7 @@ export async function validateAuthorizationRequest(
 
   // RFC 8707 resource is optional for the configured client; omission still
   // binds the grant to KR40's canonical MCP resource.
-  const requestedResource = isConfidentialClient
+  const requestedResource = isConfidentialClient || registered
     ? parameter(params, "resource") ?? resource
     : required(params, "resource");
   if (requestedResource !== resource) throw new OAuthProtocolError("invalid_request", "Invalid resource");

@@ -228,17 +228,36 @@ Enter these exact fields in ChatGPT:
 
 Callback semantics: ChatGPT supplies the callback/redirect URI for its connector. Register that exact URI for the configured client; do not invent one, substitute `/mcp`, or use the authorization URL as the callback. ChatGPT sends the exact `redirect_uri` with the authorization request and reuses it for the authorization-code exchange. The server returns the one-use code to that callback with `code`, `state`, and issuer context; ChatGPT then exchanges it at `/oauth/token` with the same client ID, callback, and PKCE verifier using `client_secret_basic`. Keep public CIMD mode above when ChatGPT can provide its own client-metadata URL; do not mix the two modes' client credentials.
 
-### Gemini web app custom MCP app
+### Gemini web app custom MCP app (automatic public-client registration)
 
-The Gemini web app connects a custom MCP app from its MCP server URL (Settings → Connected Apps, or Personal Intelligence → Custom MCP). Gemini attempts dynamic client registration only when the authorization server advertises a `registration_endpoint`; KR40 does not, so use the manual-credentials path:
+After the updated KR40 build is **deployed** and the domain restored, connect through
+Gemini web > Settings > Connected Apps > Custom apps. Supply **only** the MCP
+server URL: `https://kr.kyleuy.com/mcp`. Do **not** enter a Client ID or
+Client Secret. Gemini discovers the OAuth authorization-server metadata and
+`https://kr.kyleuy.com/oauth/register`, registers an opaque public client
+without a secret, then uses authorization-code + `S256` PKCE and browser
+consent. Complete the Firebase Google sign-in with the authorized KR40 account.
 
-- MCP server URL: `https://kr.kyleuy.com/mcp`
-- Client ID: the server-only `KR40_OAUTH_CLIENT_ID` value (not a URL)
-- Client secret: the server-only `KR40_OAUTH_CLIENT_SECRET` value, 16+ characters
-- Registration URL: none; leave it blank
-- PKCE: `S256`
+The self-registration endpoint accepts only exact Google-managed Gemini
+user-bound callback URLs ending in the KR40 host identifier; it does not
+accept arbitrary application redirects. Registered client IDs and exact
+redirect lists are persisted in Firestore. Tokens remain bound to the
+client, canonical MCP resource, and verified user. Never make `/mcp`
+anonymous, remove PKCE, or put bearer tokens in URL parameters.
 
-Set `KR40_OAUTH_REDIRECT_URIS` to the exact redirect URI Gemini presents. It is visible as the `redirect_uri` query parameter on the KR40 consent page address, and the server rejects any redirect URI that is not on the list. The configured client may omit the RFC 8707 `resource` parameter; when present it must equal `https://kr.kyleuy.com/mcp`. Authorization codes stay bound to the client, redirect URI, PKCE verifier, and resource, and the token endpoint authenticates this client with `client_secret_basic` or `client_secret_post`.
+For **legacy** clients that cannot perform DCR, the previous server-only
+`KR40_OAUTH_CLIENT_ID` / `KR40_OAUTH_CLIENT_SECRET` /
+`KR40_OAUTH_REDIRECT_URIS` configuration remains available. These are not
+required for the new Gemini URL-only flow. Read-only MCP tools advertise
+`readOnlyHint: true`; evidence and session writes retain
+`readOnlyHint: false`. The hints do not override Gemini approval prompts.
+
+Verification before handoff:
+- `GET /.well-known/oauth-authorization-server` advertises `registration_endpoint`.
+- `POST /oauth/register` returns HTTP 201 with `client_id`, `token_endpoint_auth_method: none`, and **no** `client_secret`.
+- Auth code, refresh token and wrong-client negative tests pass.
+- The public `/mcp` endpoint challenges unauthenticated requests and Gemini's consent actually returns a signed-in connection. A local test cannot prove the final Gemini UI connection.
+
 
 OAuth clients must use exact registered redirect URIs and the server-approved resource. Authorization codes cannot be replayed; refresh tokens rotate and reuse of an old token is rejected. If the connector reports a metadata, redirect, resource, or PKCE error, fix the deployment/client configuration; do not disable these checks.
 

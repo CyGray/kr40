@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import type { Firestore } from "firebase-admin/firestore";
 
 import { validateClientMetadataUrl } from "./client-metadata";
+import { getRegisteredGeminiClient, isGeminiRegisteredId } from "./registration";
 import {
   OAUTH_ACCESS_TTL_SECONDS,
   OAUTH_SCOPES,
@@ -163,16 +164,21 @@ export async function handleOAuthTokenRequest(
     const clientId = required(form, "client_id");
     const confidentialClient = getConfidentialOAuthClient();
     const isConfidentialClient = confidentialClient !== undefined && confidentialClient.clientId === clientId;
+    const registered = isGeminiRegisteredId(clientId) ? await getRegisteredGeminiClient(clientId, options.db) : undefined;
     if (isConfidentialClient) {
       assertConfidentialClient(request, form, confidentialClient);
     } else {
       assertPublicClientRequest(request, form);
-      assertClientId(clientId);
+      if (isGeminiRegisteredId(clientId)) {
+        if (!registered) throw new OAuthProtocolError("invalid_client", "Unknown registered public client");
+      } else {
+        assertClientId(clientId);
+      }
     }
     const origin = getOAuthOrigin(request);
     // The grant record already binds the canonical resource; RFC 8707 omission
     // is accepted for the configured client, a mismatched value never is.
-    const resource = isConfidentialClient
+    const resource = isConfidentialClient || registered
       ? formValue(form, "resource") ?? oauthResource(origin)
       : required(form, "resource");
     if (resource !== oauthResource(origin)) {

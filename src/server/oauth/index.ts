@@ -38,3 +38,4 @@ export {
 } from "./store";
 export type { OAuthTokenPair } from "./store";
 export { authorizationServerMetadata, protectedResourceMetadata, oauthMetadataResponse, oauthMetadataOptionsResponse } from "./metadata";
+export { handleGeminiRegistration, registerGeminiClient, getRegisteredGeminiClient } from "./registration";
